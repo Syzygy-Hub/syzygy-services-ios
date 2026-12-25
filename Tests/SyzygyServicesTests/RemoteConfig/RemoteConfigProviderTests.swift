@@ -1,23 +1,27 @@
 import Testing
 import Foundation
 @testable import SyzygyServices
+import SyzygyServicesTesting
 import SyzygyFoundation
 
 @Suite("RemoteConfigProvider")
 struct RemoteConfigProviderTests {
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("string value round-trips")
     func stringRoundTrip() {
         let provider = InMemoryRemoteConfigProvider(initialValues: ["greeting": "hello"])
         #expect(provider.string(forKey: "greeting") == "hello")
     }
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("bool value round-trips")
     func boolRoundTrip() {
         let provider = InMemoryRemoteConfigProvider(initialValues: ["flag": true])
         #expect(provider.bool(forKey: "flag") == true)
     }
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("int and double value round-trips")
     func numericRoundTrips() {
         let provider = InMemoryRemoteConfigProvider(initialValues: ["count": 7, "ratio": 0.5])
@@ -25,6 +29,7 @@ struct RemoteConfigProviderTests {
         #expect(provider.double(forKey: "ratio") == 0.5)
     }
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("missing key returns nil")
     func missingKeyReturnsNil() {
         let provider = InMemoryRemoteConfigProvider()
@@ -32,6 +37,7 @@ struct RemoteConfigProviderTests {
         #expect(provider.bool(forKey: "absent") == nil)
     }
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("lastFetchDate is set after fetch")
     func lastFetchDateSetAfterFetch() async {
         let provider = InMemoryRemoteConfigProvider()
@@ -40,6 +46,7 @@ struct RemoteConfigProviderTests {
         #expect(provider.lastFetchDate != nil)
     }
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("setValue overrides existing value")
     func setValueOverrides() {
         let provider = InMemoryRemoteConfigProvider(initialValues: ["key": "old"])
@@ -49,6 +56,7 @@ struct RemoteConfigProviderTests {
 
     // MARK: - NetworkedRemoteConfigProvider Cache TTL
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("First fetch hits network and sets lastFetchDate")
     func firstFetchHitsNetworkAndSetsLastFetchDate() async throws {
         let remoteValues = ["feature_flag": "enabled"]
@@ -67,6 +75,7 @@ struct RemoteConfigProviderTests {
         #expect(fetchCount == 1)
     }
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("Cache hit: second fetch within TTL does not hit network")
     func cacheHitSecondFetchSkipsNetwork() async throws {
         let remoteValues = ["x": "1"]
@@ -84,6 +93,7 @@ struct RemoteConfigProviderTests {
         #expect(fetchCount == 1) // network called only once
     }
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("Cache miss: fetch after TTL expiry hits network again")
     func cacheMissAfterTTLExpiryHitsNetwork() async throws {
         let remoteValues = ["y": "2"]
@@ -101,6 +111,7 @@ struct RemoteConfigProviderTests {
         #expect(fetchCount == 2) // network called both times
     }
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("cacheTtlSeconds default is 3600")
     func defaultCacheTtlIs3600() {
         let mockClient = RemoteConfigMockNetworkClient(responseData: Data())
@@ -115,6 +126,7 @@ struct RemoteConfigProviderTests {
 // MARK: - RemoteConfigMockNetworkClient
 
 /// A simple actor-based mock network client for remote config tests.
+@available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 actor RemoteConfigMockNetworkClient: NetworkClientProtocol {
     private(set) var fetchCount = 0
     private let responseData: Data

@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import Combine
 @testable import SyzygyServices
+import SyzygyServicesTesting
 import SyzygyFoundation
 
 /// Contract compliance tests — verify that every concrete service type:
@@ -14,6 +15,7 @@ struct ContractComplianceTests {
 
     // MARK: - Networking
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("URLSessionNetworkClient conforms to NetworkClientProtocol and can be instantiated")
     func networkClientConformance() {
         let client: any NetworkClientProtocol = URLSessionNetworkClient()
@@ -23,34 +25,37 @@ struct ContractComplianceTests {
 
     // MARK: - Persistence
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("UserDefaultsStorageProvider conforms to StorageProvider and round-trips a value")
-    func userDefaultsStorageProviderConformance() {
+    func userDefaultsStorageProviderConformance() async throws {
         let provider: any SyzygyFoundation.StorageProvider = UserDefaultsStorageProvider(
             defaults: UserDefaults(suiteName: "com.test.contract.\(UUID().uuidString)") ?? .standard
         )
         #expect(provider is UserDefaultsStorageProvider)
         let key = StorageKey<String>(identifier: "compliance_test")
-        provider.set("hello", for: key)
-        #expect(provider.get(key) == "hello")
-        provider.remove(key)
-        #expect(provider.get(key) == nil)
+        try await provider.set("hello", for: key)
+        #expect(try await provider.get(key) == "hello")
+        try await provider.remove(key)
+        #expect(try await provider.get(key) == nil)
     }
 
-    @Test("KeychainStorageProvider conforms to StorageProvider and can be instantiated")
-    func keychainStorageProviderConformance() {
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
+    @Test("KeychainStorageProvider conforms to StorageProvider and can be instantiated", .enabled(if: keychainIsAvailable))
+    func keychainStorageProviderConformance() async throws {
         let provider: any SyzygyFoundation.StorageProvider = KeychainStorageProvider(
             service: "com.test.contract.keychain.\(UUID().uuidString)"
         )
         #expect(provider is KeychainStorageProvider)
         // Primary capability: set and retrieve a value
         let key = StorageKey<String>(identifier: "keychain_compliance")
-        provider.set("secret", for: key)
-        #expect(provider.get(key) == "secret")
-        provider.remove(key)
+        try await provider.set("secret", for: key)
+        #expect(try await provider.get(key) == "secret")
+        try await provider.remove(key)
     }
 
     // MARK: - Auth
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("SyzygyAuthProvider conforms to AuthProvider protocol and can be instantiated")
     func authProviderConformance() {
         let provider: any SyzygyFoundation.AuthProvider = SyzygyAuthProvider(
@@ -65,6 +70,7 @@ struct ContractComplianceTests {
 
     // MARK: - File Management
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("FileManagerFileProvider conforms to FileProvider and temporaryDirectory is non-empty")
     func fileProviderConformance() {
         let provider: any FileProvider = FileManagerFileProvider()
@@ -79,39 +85,17 @@ struct ContractComplianceTests {
 
     // MARK: - Push Notifications
 
-    @Test("APNSPushProvider conforms to PushProvider and deviceTokenString is nil before registration")
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
+    @Test("SyzygyPushProvider conforms to PushProvider and deviceToken is nil before registration")
     func pushProviderConformance() {
-        let provider: any PushProvider = APNSPushProvider()
-        #expect(provider is APNSPushProvider)
-        // deviceTokenString is nil before a token is registered
-        #expect(provider.deviceTokenString == nil)
-    }
-
-    @Test("NotificationPayload.makeAlert returns correct title and body")
-    func notificationPayloadAlertFactory() {
-        let payload = NotificationPayload.makeAlert(title: "Hello", body: "World", userInfo: ["k": "v"])
-        #expect(payload.title == "Hello")
-        #expect(payload.body == "World")
-        #expect(payload.userInfo["k"] == "v")
-    }
-
-    @Test("NotificationPayload.makeBackground sets action in userInfo and empty title/body")
-    func notificationPayloadBackgroundFactory() {
-        let payload = NotificationPayload.makeBackground(action: "sync", userInfo: ["extra": "data"])
-        #expect(payload.title.isEmpty)
-        #expect(payload.body.isEmpty)
-        #expect(payload.userInfo["action"] == "sync")
-        #expect(payload.userInfo["extra"] == "data")
-    }
-
-    @Test("NotificationPayload.makeBadge stores count in userInfo")
-    func notificationPayloadBadgeFactory() {
-        let payload = NotificationPayload.makeBadge(count: 7)
-        #expect(payload.userInfo["badge"] == "7")
+        let provider: any PushProvider = SyzygyPushProvider()
+        #expect(provider is SyzygyPushProvider)
+        #expect(provider.deviceToken == nil)
     }
 
     // MARK: - Device Services
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("PlatformDeviceProvider conforms to DeviceProvider and primary properties are non-empty")
     func deviceProviderConformance() {
         let provider: any DeviceProvider = PlatformDeviceProvider(
@@ -125,6 +109,7 @@ struct ContractComplianceTests {
 
     // MARK: - Remote Config
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("NetworkedRemoteConfigProvider conforms to RemoteConfigProvider and can be instantiated")
     func networkedRemoteConfigConformance() {
         let mockClient = ContractComplianceMockNetworkClient()
@@ -136,6 +121,7 @@ struct ContractComplianceTests {
         #expect(provider.lastFetchDate == nil)
     }
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("InMemoryRemoteConfigProvider conforms to RemoteConfigProvider")
     func inMemoryRemoteConfigConformance() {
         let provider: any RemoteConfigProvider = InMemoryRemoteConfigProvider(
@@ -147,6 +133,7 @@ struct ContractComplianceTests {
 
     // MARK: - Analytics
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("ConsoleAnalyticsProvider conforms to AnalyticsProvider and track() does not throw")
     func analyticsProviderConformance() {
         let provider: any SyzygyFoundation.AnalyticsProvider = ConsoleAnalyticsProvider()
@@ -160,6 +147,7 @@ struct ContractComplianceTests {
 
     // MARK: - Crash Reporting
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("ConsoleCrashReporter conforms to CrashReporter and recordError does not throw")
     func crashReporterConformance() {
         let reporter: any CrashReporter = ConsoleCrashReporter()
@@ -174,9 +162,10 @@ struct ContractComplianceTests {
 
     // MARK: - WebSocket
 
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("URLSessionWebSocketProvider conforms to WebSocketProvider and initial state is disconnected")
     func webSocketProviderConformance() async {
-        let provider: any WebSocketProvider = URLSessionWebSocketProvider()
+        let provider: any SyzygyFoundation.WebSocketProvider = URLSessionWebSocketProvider()
         #expect(provider is URLSessionWebSocketProvider)
         let state = await provider.connectionState
         #expect(state == .disconnected)
@@ -186,6 +175,7 @@ struct ContractComplianceTests {
 // MARK: - ContractComplianceMockNetworkClient
 
 /// A minimal in-process mock network client for contract compliance tests.
+@available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 actor ContractComplianceMockNetworkClient: NetworkClientProtocol {
     func execute(_ request: NetworkRequest) async throws -> NetworkResponse {
         NetworkResponse(statusCode: 200, data: Data("{}".utf8), headers: [:])

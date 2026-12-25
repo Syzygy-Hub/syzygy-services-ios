@@ -1,24 +1,36 @@
+# Syzygy iOS library
+
+# macOS
+.DS_Store
+
+# IDE and local settings
+.idea/
+local.properties
+
 # Xcode
 xcuserdata/
+DerivedData/
+build/
 *.hmap
 *.ipa
-*.dSYM.zip
 *.dSYM
+*.dSYM.zip
 timeline.xctimeline
 playground.xcworkspace
+
+# Swift Package Manager
 .build/
-DerivedData/
+.swiftpm/
 
-# CocoaPods
+# Coverage
+coverage/
+
+# Carthage and fastlane
 Carthage/Build/
-
-# fastlane
 fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
 
-# macOS
-.DS_Store
-.github/.DS_Store
-**/.DS_Store
+# Libraries do not commit the lockfile (Hub lockfile policy)
+Package.resolved

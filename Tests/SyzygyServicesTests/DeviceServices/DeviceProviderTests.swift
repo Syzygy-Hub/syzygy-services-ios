@@ -21,7 +21,7 @@ struct DeviceProviderTests {
         #expect(!provider.osVersion.isEmpty)
     }
 
-    @Test("deviceId is a persistent UUID-format string")
+    @Test("deviceId is a persistent UUID-format string", .enabled(if: keychainIsAvailable))
     func deviceIdIsPersisted() {
         let service = "com.test.device.\(UUID().uuidString)"
         let storage = KeychainStorageProvider(service: service)
@@ -32,7 +32,7 @@ struct DeviceProviderTests {
         let id2 = provider2.deviceId
         #expect(id1 == id2)
         #expect(UUID(uuidString: id1) != nil)
-        storage.clear() // cleanup
+        try? storage.delete("syzygy.device.uuid") // cleanup
     }
 
     @Test("isSimulator returns true in test environment")
@@ -68,7 +68,7 @@ struct DeviceProviderTests {
         #expect(id2 == id3)
     }
 
-    @Test("deviceId persists across provider re-instantiation using same storage")
+    @Test("deviceId persists across provider re-instantiation using same storage", .enabled(if: keychainIsAvailable))
     func deviceIdPersistsAcrossReinstantiation() {
         let service = "com.test.device.persist.\(UUID().uuidString)"
         let storage = KeychainStorageProvider(service: service)
@@ -79,6 +79,6 @@ struct DeviceProviderTests {
         let secondId = provider2.deviceId
         #expect(firstId == secondId, "UUID must survive re-instantiation")
         #expect(UUID(uuidString: firstId) != nil, "Must be valid UUID format")
-        storage.clear() // cleanup
+        try? storage.delete("syzygy.device.uuid") // cleanup
     }
 }
