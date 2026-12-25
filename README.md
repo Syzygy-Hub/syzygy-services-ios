@@ -125,4 +125,4 @@ Full inline documentation is in `Sources/SyzygyServices/PushNotifications/PushPr
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for details.
+MIT. Copyright (c) 2026 [Ayush Kumar Sethi](https://github.com/aks5686). See [LICENSE](LICENSE).
