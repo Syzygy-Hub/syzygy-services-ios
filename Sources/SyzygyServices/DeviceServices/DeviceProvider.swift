@@ -23,13 +23,16 @@ public protocol DeviceProvider: Sendable {
 // MARK: - PlatformDeviceProvider
 
 /// A `DeviceProvider` backed by platform APIs.
+@available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 public final class PlatformDeviceProvider: DeviceProvider, @unchecked Sendable {
 
     private let storage: KeychainStorageProvider
-    private static let deviceIdKey = StorageKey<String>(identifier: "syzygy.device.uuid")
+    /// The Keychain account of the device ID. Storage `clear()` never removes it.
+    static let deviceIdentifierKey = "syzygy.device.uuid"
 
     private let lock = NSLock()
-    nonisolated(unsafe) private var _cachedDeviceId: String?
+    private var _cachedDeviceId: String?
+    private var _temporaryDeviceId: String?
 
     /// Initialises the provider.
     /// - Parameter storage: The Keychain storage used to persist the device ID.
@@ -40,14 +43,23 @@ public final class PlatformDeviceProvider: DeviceProvider, @unchecked Sendable {
     public var deviceId: String {
         lock.withLock {
             if let cached = _cachedDeviceId { return cached }
-            if let stored = storage.get(PlatformDeviceProvider.deviceIdKey) {
-                _cachedDeviceId = stored
-                return stored
+            let newId = SyzygyID<PlatformDeviceProvider>.generate().rawValue
+            do {
+                if let data = try storage.read(Self.deviceIdentifierKey),
+                   let stored: String = try? StorageCodec.decode(data, key: Self.deviceIdentifierKey) {
+                    _cachedDeviceId = stored
+                    return stored
+                }
+                try storage.write(StorageCodec.encode(newId), account: Self.deviceIdentifierKey)
+                _cachedDeviceId = newId
+                return newId
+            } catch {
+                // Keychain unavailable (for example before first unlock): use a temporary ID and
+                // try the stored one again next time.
+                let temporary = _temporaryDeviceId ?? newId
+                _temporaryDeviceId = temporary
+                return temporary
             }
-            let newId = UUID().uuidString
-            storage.set(newId, for: PlatformDeviceProvider.deviceIdKey)
-            _cachedDeviceId = newId
-            return newId
         }
     }
 

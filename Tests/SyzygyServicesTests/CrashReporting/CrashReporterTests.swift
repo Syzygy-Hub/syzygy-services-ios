@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import SyzygyServices
+@testable import SyzygyServicesTesting
 
 @Suite("CrashReporter")
 struct CrashReporterTests {

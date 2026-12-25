@@ -4,6 +4,7 @@ import SyzygyFoundation
 // MARK: - RemoteConfigProvider Protocol
 
 /// Defines the contract for fetching and reading remote configuration values.
+@available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 public protocol RemoteConfigProvider: Sendable {
     /// Fetches the remote configuration. Falls back to defaults on failure.
     func fetch() async
@@ -22,7 +23,9 @@ public protocol RemoteConfigProvider: Sendable {
 // MARK: - NetworkedRemoteConfigProvider
 
 /// A `RemoteConfigProvider` that fetches config from a remote endpoint via a `NetworkClientProtocol`.
-/// Falls back to in-memory defaults when the network is unavailable.
+/// A failed fetch, a non-2xx response or a body that is not a JSON object keeps the previous values
+/// and leaves `lastFetchDate` unchanged.
+@available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 public final class NetworkedRemoteConfigProvider: RemoteConfigProvider, @unchecked Sendable {
 
     private let client: any NetworkClientProtocol
@@ -33,8 +36,8 @@ public final class NetworkedRemoteConfigProvider: RemoteConfigProvider, @uncheck
     public let cacheTtlSeconds: TimeInterval
 
     private let lock = NSLock()
-    nonisolated(unsafe) private var store: [String: Any]
-    nonisolated(unsafe) private var _lastFetchDate: Date?
+    private var store: [String: Any]
+    private var _lastFetchDate: Date?
 
     /// Initialises the provider.
     /// - Parameters:
@@ -72,14 +75,13 @@ public final class NetworkedRemoteConfigProvider: RemoteConfigProvider, @uncheck
         let request = NetworkRequest(url: endpoint, method: .get)
         do {
             let response = try await client.execute(request)
-            guard let json = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any] else {
+            guard response.isSuccess,
+                  let json = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any] else {
                 return
             }
             lock.withLock {
-                // Merge: remote values override defaults
-                var merged = defaults
-                json.forEach { merged[$0.key] = $0.value }
-                store = merged
+                // Exactly the defaults plus this response; a JSON null leaves the default.
+                store = defaults.merging(json.filter { !($0.value is NSNull) }) { $1 }
                 _lastFetchDate = Date()
             }
         } catch {
@@ -88,19 +90,20 @@ public final class NetworkedRemoteConfigProvider: RemoteConfigProvider, @uncheck
     }
 
     public func string(forKey key: String) -> String? {
-        lock.withLock { store[key] as? String }
+        lock.withLock { ConfigValue.string(store[key]) }
     }
 
+    /// Whole numbers only; strings are not converted.
     public func int(forKey key: String) -> Int? {
-        lock.withLock { store[key] as? Int }
+        lock.withLock { ConfigValue.int(store[key]) }
     }
 
     public func bool(forKey key: String) -> Bool? {
-        lock.withLock { store[key] as? Bool }
+        lock.withLock { ConfigValue.bool(store[key]) }
     }
 
     public func double(forKey key: String) -> Double? {
-        lock.withLock { store[key] as? Double }
+        lock.withLock { ConfigValue.double(store[key]) }
     }
 
     public var lastFetchDate: Date? {
@@ -108,46 +111,30 @@ public final class NetworkedRemoteConfigProvider: RemoteConfigProvider, @uncheck
     }
 }
 
-// MARK: - InMemoryRemoteConfigProvider
+// MARK: - ConfigValue
 
-/// An in-memory `RemoteConfigProvider` useful for testing and previews.
-public final class InMemoryRemoteConfigProvider: RemoteConfigProvider, @unchecked Sendable {
-
-    private let lock = NSLock()
-    nonisolated(unsafe) private var store: [String: Any]
-    nonisolated(unsafe) private var _lastFetchDate: Date?
-
-    /// Initialises the provider with an optional initial store.
-    public init(initialValues: [String: Any] = [:]) {
-        self.store = initialValues
+/// Typed reads of parsed JSON values. `NSNumber` bridges booleans to numbers, so check the type.
+package enum ConfigValue {
+    package static func isBool(_ value: NSNumber) -> Bool {
+        CFGetTypeID(value) == CFBooleanGetTypeID()
     }
 
-    public func fetch() async {
-        lock.withLock { _lastFetchDate = Date() }
+    package static func string(_ value: Any?) -> String? {
+        value as? String
     }
 
-    public func string(forKey key: String) -> String? {
-        lock.withLock { store[key] as? String }
+    package static func bool(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, isBool(number) else { return nil }
+        return number.boolValue
     }
 
-    public func int(forKey key: String) -> Int? {
-        lock.withLock { store[key] as? Int }
+    package static func int(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, !isBool(number) else { return nil }
+        return number as? Int
     }
 
-    public func bool(forKey key: String) -> Bool? {
-        lock.withLock { store[key] as? Bool }
-    }
-
-    public func double(forKey key: String) -> Double? {
-        lock.withLock { store[key] as? Double }
-    }
-
-    public var lastFetchDate: Date? {
-        lock.withLock { _lastFetchDate }
-    }
-
-    /// Sets a value directly (for testing).
-    public func setValue(_ value: Any?, forKey key: String) {
-        lock.withLock { store[key] = value }
+    package static func double(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, !isBool(number) else { return nil }
+        return number.doubleValue
     }
 }

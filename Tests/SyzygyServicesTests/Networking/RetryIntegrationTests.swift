@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import SyzygyServices
+import SyzygyServicesTesting
 import SyzygyFoundation
 
 // MARK: - Retry Mock URLProtocol
@@ -60,21 +61,6 @@ final class RetryURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
-}
-
-// MARK: - MockBackoffClock
-
-/// A deterministic `BackoffClock` that records delay durations without sleeping.
-/// Inject this into `URLSessionNetworkClient` to make retry tests instantaneous
-/// and verifiable — mirroring the coroutine-test-scheduler approach on Android.
-final class MockBackoffClock: BackoffClock, @unchecked Sendable {
-    private let lock = NSLock()
-    private(set) var recordedDelays: [UInt64] = []
-
-    func sleep(nanoseconds: UInt64) async throws {
-        lock.withLock { recordedDelays.append(nanoseconds) }
-        // No real sleep — tests run at full speed.
-    }
 }
 
 // MARK: - Helpers

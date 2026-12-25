@@ -4,24 +4,34 @@ import SyzygyFoundation
 
 // MARK: - SyzygyAuthProvider
 
-/// A Combine-based `SyzygyFoundation.AuthProvider` that stores JWT tokens in the Keychain.
+/// A `SyzygyFoundation.AuthProvider` that keeps the token in secure storage and refreshes it.
 ///
-/// - Decodes the JWT `exp` claim to detect expiry.
-/// - Persists the token via a `KeychainStorageProvider`.
-/// - Publishes `AuthState` changes via `statePublisher`.
+/// - The stored token is loaded asynchronously: `await restore()` before relying on `state` at
+///   launch. `authenticate` and `signOut` called earlier win over the stored value.
+/// - State changes at once; storage writes happen in call order (`await waitForPendingWrites()`).
+/// - Concurrent `refresh()` calls share one request.
+@available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked Sendable {
 
-    // MARK: - Keys
+    /// The storage identifier of the persisted `AuthToken`.
+    public static let tokenStorageIdentifier = "com.syzygy.auth.token"
+    private static var tokenKey: StorageKey<AuthToken> { StorageKey(identifier: tokenStorageIdentifier) }
 
-    private static let tokenKey = StorageKey<AuthToken>(identifier: "com.syzygy.auth.token")
+    private let subject = CurrentValueSubject<AuthState, Never>(.unauthenticated)
+    private let storage: any SyzygyFoundation.StorageProvider
+    private let refreshConfig: TokenRefreshConfig?
+    private let networkClient: any NetworkClientProtocol
+    private let biometrics: any BiometricAuthenticator
+    private let logger: (any LoggerProtocol)?
+    private let writer: SerialWriter
 
-    // MARK: - State
-
-    private let subject: CurrentValueSubject<AuthState, Never>
-    private let storage: KeychainStorageProvider
-    private let lock = NSLock()
-    private var networkClient: (any NetworkClientProtocol)?
-    private var refreshEndpoint: String
+    // Recursive, so a state subscriber may call back into the provider.
+    private let lock = NSRecursiveLock()
+    private var token: AuthToken?
+    /// Increments on `authenticate` and `signOut`, so older work can tell it has been overtaken.
+    private var generation = 0
+    private var restoreTask: Task<Bool, Never>?
+    private var inFlight: (id: UUID, generation: Int, task: Task<AuthToken, any Error>)?
 
     /// The Combine publisher for auth state changes.
     public var statePublisher: AnyPublisher<AuthState, Never> {
@@ -30,124 +40,131 @@ public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked
 
     /// The current auth state.
     public var state: AuthState {
-        subject.value
+        lock.withLock { subject.value }
     }
 
-    /// Initialises the provider.
+    /// Initialises the provider and starts restoring the stored token.
     /// - Parameters:
-    ///   - storage: Keychain storage for persisting the token.
-    ///   - networkClient: Optional network client used for token refresh.
-    ///   - refreshEndpoint: The URL string for the refresh endpoint.
+    ///   - storage: Where the token is persisted. Defaults to the Keychain.
+    ///   - refreshConfig: How to refresh; without it `refresh()` throws `refreshNotConfigured`.
+    ///   - networkClient: A plain client for the refresh request. `URLSessionNetworkClient`
+    ///     refuses redirects for it; a custom client must not follow them either.
+    ///   - biometricAuthenticator: Used by the biometric methods.
+    ///   - logger: Optional logger for storage failures.
     public init(
-        storage: KeychainStorageProvider = KeychainStorageProvider(),
-        networkClient: (any NetworkClientProtocol)? = nil,
-        refreshEndpoint: String = ""
+        storage: any SyzygyFoundation.StorageProvider = KeychainStorageProvider(),
+        refreshConfig: TokenRefreshConfig? = nil,
+        networkClient: any NetworkClientProtocol = URLSessionNetworkClient(),
+        biometricAuthenticator: any BiometricAuthenticator = LocalBiometricAuthenticator(),
+        logger: (any LoggerProtocol)? = nil
     ) {
         self.storage = storage
+        self.refreshConfig = refreshConfig
         self.networkClient = networkClient
-        self.refreshEndpoint = refreshEndpoint
+        self.biometrics = biometricAuthenticator
+        self.logger = logger
+        self.writer = SerialWriter(logger: logger)
+        lock.withLock { restoreTask = makeRestoreTask() }
+    }
 
-        // Restore persisted token
-        if let token = storage.get(SyzygyAuthProvider.tokenKey) {
-            if token.isExpired {
-                self.subject = CurrentValueSubject(.expired(token: token))
-            } else {
-                self.subject = CurrentValueSubject(.authenticated(token: token))
-            }
-        } else {
-            self.subject = CurrentValueSubject(.unauthenticated)
+    /// Loads the stored token. Safe to call any number of times; a failed read is tried again.
+    public func restore() async {
+        guard let task = lock.withLock({ restoreTask }) else { return }
+        if await task.value { return }
+        lock.withLock {
+            // Only one caller replaces a failed attempt.
+            if restoreTask == task, generation == 0 { restoreTask = makeRestoreTask() }
         }
+        _ = await lock.withLock { restoreTask }?.value
+    }
+
+    /// Waits until the storage writes requested so far have finished.
+    public func waitForPendingWrites() async {
+        await writer.wait()
     }
 
     /// Stores the given token and transitions to `.authenticated`.
     public func authenticate(token: AuthToken) {
         lock.withLock {
-            storage.set(token, for: SyzygyAuthProvider.tokenKey)
+            generation += 1
+            self.token = token
+            persist(token)
             subject.send(.authenticated(token: token))
-        }
-    }
-
-    /// Refreshes the access token using the network client.
-    public func refresh() async throws -> AuthToken {
-        lock.withLock { subject.send(.refreshing) }
-
-        guard let client = networkClient, !refreshEndpoint.isEmpty else {
-            // Restore previous state on failure
-            lock.withLock {
-                if let token = storage.get(SyzygyAuthProvider.tokenKey) {
-                    subject.send(.expired(token: token))
-                } else {
-                    subject.send(.unauthenticated)
-                }
-            }
-            throw AuthProviderError.refreshNotConfigured
-        }
-
-        do {
-            let request = NetworkRequest(url: refreshEndpoint, method: .post)
-            let response = try await client.execute(request)
-            let decoder = JSONDecoder()
-            let token = try decoder.decode(AuthToken.self, from: response.data)
-            authenticate(token: token)
-            return token
-        } catch {
-            lock.withLock {
-                if let token = storage.get(SyzygyAuthProvider.tokenKey) {
-                    subject.send(.expired(token: token))
-                } else {
-                    subject.send(.unauthenticated)
-                }
-            }
-            throw error
         }
     }
 
     /// Signs out and transitions to `.unauthenticated`.
     public func signOut() {
         lock.withLock {
-            storage.remove(SyzygyAuthProvider.tokenKey)
+            generation += 1
+            token = nil
+            deleteStoredToken()
             subject.send(.unauthenticated)
         }
     }
 
-    // MARK: - Biometric Stubs
+    /// Refreshes the access token.
+    ///
+    /// - A 400 or 401 from the endpoint deletes the token and signs out.
+    /// - Any other failure keeps the token (`.authenticated`, or `.expired` if past its expiry).
+    /// - `signOut()` during the call makes it throw `AuthProviderError.cancelled`.
+    /// - `authenticate(token:)` during the call wins: that newer token is returned.
+    @discardableResult
+    public func refresh() async throws -> AuthToken {
+        await restore()
+        let task = try lock.withLock { () throws -> Task<AuthToken, any Error> in
+            if let running = inFlight, running.generation == generation { return running.task }
+            guard let refreshConfig, !refreshConfig.endpoint.isEmpty,
+                  let current = token, let refreshToken = current.refreshToken, !refreshToken.isEmpty else {
+                throw AuthProviderError.refreshNotConfigured
+            }
+            let id = UUID()
+            let started = generation
+            subject.send(.refreshing)
+            let task = Task {
+                defer { self.finish(id) }
+                return try await self.performRefresh(refreshConfig, refreshToken, generation: started)
+            }
+            inFlight = (id, started, task)
+            return task
+        }
+        return try await task.value
+    }
 
-    // TODO(Foundation-future): biometric implementation pending Foundation adding native biometric support
-    /// Returns whether biometric authentication is available on this device.
-    /// - Note: Always returns `false` in the stub. Wire to
-    ///   `LAContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics)` for real Face ID / Touch ID.
-    public func canUseBiometric() -> Bool { false }
-
-    // TODO(Foundation-future): biometric implementation pending Foundation adding native biometric support
-    /// Authenticates the user with biometrics (Face ID / Touch ID).
-    /// - Parameter reason: The localized reason shown to the user in the system prompt.
-    /// - Returns: `true` if authentication succeeded, `false` if biometrics unavailable or failed.
-    /// - Note: Stub always returns `false`. Wire to `LAContext.evaluatePolicy` for real usage.
-    public func authenticateWithBiometric(reason: String) async -> Bool { false }
-
-    /// Attempts a background token refresh without requiring user interaction.
-    /// - Returns: `true` if the token was successfully refreshed; `false` otherwise.
+    /// Returns `true` if the token was refreshed.
     public func refreshToken() async -> Bool {
         do {
-            _ = try await refresh()
+            try await refresh()
             return true
         } catch {
             return false
         }
     }
 
+    // MARK: - Biometrics
+
+    /// Whether biometric authentication is available and enrolled.
+    public func canUseBiometric() -> Bool {
+        biometrics.isAvailable()
+    }
+
+    /// Shows the biometric prompt. Returns `false` on failure, cancellation or unavailability.
+    public func authenticateWithBiometric(reason: String) async -> Bool {
+        guard biometrics.isAvailable() else { return false }
+        return await biometrics.authenticate(reason: reason)
+    }
+
     // MARK: - JWT Helpers
 
-    /// Decodes the `exp` claim from a raw JWT string.
+    /// Decodes the `exp` claim of a JWT (base64url, padded or not).
     /// Returns nil if the claim is absent or the JWT is malformed.
     public static func expiryDate(from jwt: String) -> Date? {
         let parts = jwt.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count >= 2 else { return nil }
-        var payload = String(parts[1])
-        // Base64URL -> Base64
-        payload = payload
+        let payload = String(parts[1])
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
+            .replacingOccurrences(of: "=", with: "")
         let padded = payload + String(repeating: "=", count: (4 - payload.count % 4) % 4)
         guard let data = Data(base64Encoded: padded),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -156,51 +173,137 @@ public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked
         }
         return Date(timeIntervalSince1970: exp)
     }
+
+    // MARK: - Private
+
+    /// The task's value is `false` when the storage read failed.
+    private func makeRestoreTask() -> Task<Bool, Never> {
+        let storage = storage
+        let logger = logger
+        return Task { [weak self] in
+            do {
+                let stored = try await storage.get(Self.tokenKey)
+                self?.apply(restored: stored)
+                return true
+            } catch {
+                let code = (error as? any SyzygyError)?.code.rawValue ?? "unknown"
+                logger?.error("Could not restore the stored token", metadata: ["code": code])
+                return false
+            }
+        }
+    }
+
+    private func apply(restored: AuthToken?) {
+        lock.withLock {
+            guard generation == 0, let restored else { return }
+            token = restored
+            subject.send(Self.settledState(restored))
+        }
+    }
+
+    private static func settledState(_ token: AuthToken) -> AuthState {
+        token.isExpired ? .expired(token: token) : .authenticated(token: token)
+    }
+
+    private func performRefresh(
+        _ config: TokenRefreshConfig,
+        _ refreshToken: String,
+        generation started: Int
+    ) async throws -> AuthToken {
+        let outcome: Result<AuthToken, any Error>
+        do {
+            let response = try await sendRefresh(config.request(refreshToken: refreshToken))
+            guard response.isSuccess else { throw NetworkServiceError.status(response) }
+            outcome = .success(try TokenRefreshConfig.token(from: response.data, keeping: refreshToken))
+        } catch {
+            outcome = .failure(error)
+        }
+
+        let result = try lock.withLock { () throws -> AuthToken in
+            guard generation == started else {
+                // Signed out or re-authenticated while the request was running.
+                guard let newer = token else { throw AuthProviderError.cancelled }
+                return newer
+            }
+            switch outcome {
+            case .success(let fresh):
+                token = fresh
+                persist(fresh)
+                subject.send(.authenticated(token: fresh))
+                return fresh
+            case .failure(let error):
+                let status = (error as? NetworkServiceError)?.statusCode
+                if status == 400 || status == 401 {
+                    token = nil
+                    deleteStoredToken()
+                    subject.send(.unauthenticated)
+                } else if let token {
+                    subject.send(Self.settledState(token))
+                }
+                throw error
+            }
+        }
+        await writer.wait()
+        return result
+    }
+
+    /// The body holds the refresh token, so redirects are refused. Custom clients must do the same
+    /// themselves; a 3xx they return is treated as a failure.
+    private func sendRefresh(_ request: NetworkRequest) async throws -> NetworkResponse {
+        var client = networkClient
+        // A refresh goes through the plain client, never the authenticated one.
+        while let wrapper = client as? AuthenticatedNetworkClient { client = wrapper.base }
+        if let urlSessionClient = client as? URLSessionNetworkClient {
+            return try await urlSessionClient.execute(request, followRedirects: false)
+        }
+        return try await client.execute(request)
+    }
+
+    private func finish(_ id: UUID) {
+        lock.withLock {
+            if inFlight?.id == id { inFlight = nil }
+        }
+    }
+
+    private func persist(_ token: AuthToken) {
+        let storage = storage
+        writer.enqueue("save token") { try await storage.set(token, for: Self.tokenKey) }
+    }
+
+    private func deleteStoredToken() {
+        let storage = storage
+        writer.enqueue("delete token") { try await storage.remove(Self.tokenKey) }
+    }
 }
 
 // MARK: - Errors
 
 /// Errors produced by `SyzygyAuthProvider`.
-public enum AuthProviderError: Error, Sendable {
-    /// Token refresh requires a network client and endpoint to be configured.
+public enum AuthProviderError: SyzygyError, Equatable {
+    /// Refresh needs a `TokenRefreshConfig` and a stored refresh token.
     case refreshNotConfigured
-    /// The refresh response could not be decoded.
+    /// The refresh response could not be read. The token is kept.
     case invalidRefreshResponse
-}
+    /// The session was signed out while refreshing.
+    case cancelled
 
-// MARK: - Legacy aliases
-
-/// Legacy JWT in-memory provider retained for source compatibility.
-@available(*, deprecated, renamed: "SyzygyAuthProvider")
-public final class JWTAuthProvider: @unchecked Sendable {
-    nonisolated(unsafe) private var _accessToken: String?
-
-    /// Initialises the provider with an optional pre-existing token.
-    public init(token: String? = nil) { self._accessToken = token }
-
-    /// The current access token.
-    public var accessToken: String? { _accessToken }
-
-    /// Stores the given access token.
-    public func storeToken(_ token: String) { _accessToken = token }
-
-    /// Clears the current access token.
-    public func clearToken() { _accessToken = nil }
-
-    /// Stub refresh — throws `refreshNotConfigured` as this class has no network client.
-    /// Migrate to `SyzygyAuthProvider` with a configured `networkClient` and `refreshEndpoint`.
-    public func refreshToken() async throws -> String {
-        throw AuthProviderError.refreshNotConfigured
+    public var code: SyzygyErrorCode {
+        switch self {
+        case .refreshNotConfigured: return SyzygyErrorCode(rawValue: "refresh_not_configured")
+        case .invalidRefreshResponse: return .decodingFailed
+        case .cancelled: return .cancelled
+        }
     }
 
-    /// Returns whether biometric authentication is available on this device.
-    /// Always returns `false` in this stub.
-    public func canUseBiometric() -> Bool { false }
+    public var message: String {
+        switch self {
+        case .refreshNotConfigured: return "Token refresh is not configured."
+        case .invalidRefreshResponse: return "The token refresh response could not be read."
+        case .cancelled: return "The token refresh was cancelled by sign-out."
+        }
+    }
 
-    /// Authenticates the user with biometrics.
-    /// Always returns `false` in this stub.
-    public func authenticateWithBiometric(reason: String) async -> Bool { false }
+    public var severity: SyzygyErrorSeverity { self == .cancelled ? .info : .error }
+
+    public var underlyingError: (any Error)? { nil }
 }
-
-/// Alias preserved for source compatibility.
-public typealias AuthError = AuthProviderError

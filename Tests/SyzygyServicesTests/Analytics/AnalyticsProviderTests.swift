@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import SyzygyServices
+@testable import SyzygyServicesTesting
 import SyzygyFoundation
 
 @Suite("AnalyticsProvider")
@@ -56,7 +57,7 @@ struct AnalyticsProviderTests {
         provider.track(event)
         let props = provider.lastTrackedProperties()
         #expect(props?["session_id"] != nil)
-        #expect(props?["session_id"] == provider.sessionId)
+        #expect(props?["session_id"] == .string(provider.sessionId))
     }
 
     // MARK: - HI-06: PII redaction
@@ -83,7 +84,7 @@ struct AnalyticsProviderTests {
         let event1 = AnalyticsEvent(name: "event_before_reset", properties: [:])
         provider.track(event1)
         let propsBefore = provider.lastTrackedProperties()
-        #expect(propsBefore?["session_id"] == originalSessionId)
+        #expect(propsBefore?["session_id"] == .string(originalSessionId))
 
         provider.reset()
         let newSessionId = provider.sessionId
@@ -92,6 +93,6 @@ struct AnalyticsProviderTests {
         let event2 = AnalyticsEvent(name: "event_after_reset", properties: [:])
         provider.track(event2)
         let propsAfter = provider.lastTrackedProperties()
-        #expect(propsAfter?["session_id"] == newSessionId)
+        #expect(propsAfter?["session_id"] == .string(newSessionId))
     }
 }

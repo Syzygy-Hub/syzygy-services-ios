@@ -1,4 +1,4 @@
-[![iOS](https://img.shields.io/badge/iOS-Swift-7F77DD?style=flat)](https://developer.apple.com/ios/) [![Swift](https://img.shields.io/badge/Swift-6.0-1D9E75?logo=swift&logoColor=white&style=flat)](https://swift.org) [![CI](https://img.shields.io/github/actions/workflow/status/Syzygy-Hub/syzygy-services-ios/ci.yml?label=ci&style=flat)](https://github.com/Syzygy-Hub/syzygy-services-ios/actions/workflows/ci.yml) [![Version](https://img.shields.io/badge/version-3.0.0-D85A30?style=flat)](https://github.com/Syzygy-Hub/syzygy-services-ios/releases) [![License](https://img.shields.io/badge/License-MIT-green?style=flat)](LICENSE)
+[![iOS](https://img.shields.io/badge/iOS-Swift-7F77DD?style=flat)](https://developer.apple.com/ios/) [![Swift](https://img.shields.io/badge/Swift-6.0-1D9E75?logo=swift&logoColor=white&style=flat)](https://swift.org) [![CI](https://img.shields.io/github/actions/workflow/status/Syzygy-Hub/syzygy-services-ios/ci.yml?label=ci&style=flat)](https://github.com/Syzygy-Hub/syzygy-services-ios/actions/workflows/ci.yml) [![Version](https://img.shields.io/badge/version-3.5.0-D85A30?style=flat)](https://github.com/Syzygy-Hub/syzygy-services-ios/releases) [![License](https://img.shields.io/badge/License-MIT-green?style=flat)](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Syzygy-Hub/.github/main/brand/assets/banners/syzygy-banner-dark-1200.png">
@@ -15,16 +15,15 @@ Concrete I/O service implementations for the Syzygy iOS ecosystem — networking
 
 | Module | Description |
 |---|---|
-| **Networking** | NetworkClient protocol + URLSession-backed HTTP client with async/await |
-| **Persistence** | StorageProvider protocol + UserDefaults-backed key-value store |
-| **Auth** | AuthProvider protocol + JWT token storage with real HTTP refresh flow and auto-refresh on expiry |
+| **Networking** | URLSession-backed HTTP client with retry, and an authenticated client with an allowed-host list |
+| **Persistence** | Keychain (secure) and UserDefaults (non-secure) storage providers |
+| **Auth** | Token storage in the Keychain, single-flight token refresh, biometrics |
 | **FileManagement** | FileProvider protocol + FileManager-backed file I/O |
-| **PushNotifications** | PushProvider protocol + APNs token registration and NotificationPayload factory helpers |
-| **DeviceServices** | DeviceProvider protocol + UIDevice/ProcessInfo implementation |
-| **RemoteConfig** | RemoteConfigProvider protocol + in-memory and networked remote config store with cache TTL |
-| **Analytics** | AnalyticsProvider protocol + console event logging with session-ID enrichment |
-| **CrashReporting** | CrashReporter protocol + console crash logging with breadcrumb circular buffer |
-| **WebSocket** | WebSocketProvider protocol + URLSessionWebSocketTask implementation with binary message stream |
+| **PushNotifications** | Vendor-independent token, payload and tap routing (APNs, FCM or others) |
+| **DeviceServices** | Device ID, OS version and app version |
+| **RemoteConfig** | Networked remote config with typed reads and cache TTL |
+| **Analytics / CrashReporting** | `CrashReporter` protocol; console implementations are in `SyzygyServicesTesting` |
+| **WebSocket** | Foundation's `WebSocketProvider` with reconnect, handshake headers and heartbeat |
 
 ---
 
@@ -34,11 +33,11 @@ Add the dependency in your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/Syzygy-Hub/syzygy-services-ios", from: "3.0.0")
+    .package(url: "https://github.com/Syzygy-Hub/syzygy-services-ios", from: "3.5.0")
 ]
 ```
 
-Then add `SyzygyServices` to your target's dependencies:
+Then add `SyzygyServices` to your app target, and `SyzygyServicesTesting` to test or preview targets:
 
 ```swift
 .target(
@@ -63,63 +62,246 @@ Then add `SyzygyServices` to your target's dependencies:
 
 | Package | Version |
 |---|---|
-| syzygy-foundation-ios | 3.0.0 |
+| syzygy-foundation-ios | 3.5.0 |
+
+---
+
+## Sign-in and token refresh
+
+```swift
+import SyzygyFoundation
+import SyzygyServices
+
+let auth = SyzygyAuthProvider(
+    refreshConfig: TokenRefreshConfig(
+        endpoint: "https://id.example.com/oauth/token",
+        clientId: "my-app"
+    )
+)
+
+func start() async {
+    await auth.restore() // the stored token loads asynchronously
+}
+
+func signedIn(accessToken: String, refreshToken: String) {
+    auth.authenticate(token: AuthToken(accessToken: accessToken, refreshToken: refreshToken))
+}
+```
+
+`refresh()` sends `grant_type=refresh_token` (form-encoded, or JSON with `encoding: .json`). A 400 or
+401 signs the user out; any other failure keeps the token. Concurrent calls share one request.
+The request never follows a redirect; if you pass your own `NetworkClientProtocol`, it must not either.
+
+## HTTP
+
+```swift
+let network = URLSessionNetworkClient() // up to 3 retries for GET, HEAD, PUT, DELETE
+
+let api = AuthenticatedNetworkClient(
+    base: network,
+    auth: auth,
+    allowedHosts: ["api.example.com", "*.cdn.example.com"]
+)
+
+func loadProfile() async throws -> Data {
+    do {
+        let request = NetworkRequest(url: "https://api.example.com/me", method: .get)
+        return try await api.execute(request).data
+    } catch let error as NetworkServiceError {
+        print(error.code.rawValue, error.statusCode ?? 0)
+        throw error
+    }
+}
+```
+
+Every final non-2xx response throws. `POST` and `PATCH` are retried only with an `Idempotency-Key`
+header. The bearer token is only sent over `https` to allowed hosts. `*.example.com` covers
+subdomains, not `example.com` itself. If you wrap your own `NetworkClientProtocol`, it must not
+forward `Authorization` to another origin on redirect (`URLSessionNetworkClient` does not).
+
+## Certificate pinning
+
+Give the client your own `URLSession` whose delegate checks the server certificate. The client never
+invalidates a session you pass in.
+
+```swift
+import CryptoKit
+import Foundation
+
+final class PinningDelegate: NSObject, URLSessionDelegate {
+    /// Base64 SHA-256 of the DER certificates you accept (include a backup).
+    let pins: Set<String>
+
+    init(pins: Set<String>) { self.pins = pins }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            return completionHandler(.performDefaultHandling, nil)
+        }
+        let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate] ?? []
+        let pinned = chain.contains { certificate in
+            let hash = SHA256.hash(data: SecCertificateCopyData(certificate) as Data)
+            return pins.contains(Data(hash).base64EncodedString())
+        }
+        if pinned && SecTrustEvaluateWithError(trust, nil) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+}
+
+let pinnedSession = URLSession(
+    configuration: .default,
+    delegate: PinningDelegate(pins: ["replace-with-your-pin"]),
+    delegateQueue: nil
+)
+let pinnedNetwork = URLSessionNetworkClient(session: pinnedSession)
+```
+
+Pass the same session to `URLSessionWebSocketProvider(session:)`, and pass `pinnedNetwork` as
+`SyzygyAuthProvider(networkClient:)` so token refresh is pinned too.
+
+## Storage
+
+```swift
+let secure = KeychainStorageProvider() // AfterFirstUnlockThisDeviceOnly by default
+let settings = UserDefaultsStorageProvider()
+
+func saveSettings() async throws {
+    try await secure.set("value", for: StorageKey<String>(identifier: "api.secret"))
+    try await settings.set(true, for: StorageKey<Bool>(identifier: "onboarded"))
+    try await settings.clear() // removes only keys written by this provider
+}
+```
+
+## Biometrics
+
+```swift
+func unlock() async -> Bool {
+    guard auth.canUseBiometric() else { return false }
+    return await auth.authenticateWithBiometric(reason: "Unlock your account")
+}
+```
+
+Add `NSFaceIDUsageDescription` to the app's Info.plist. Without it, Face ID reports unavailable.
+Inject your own `BiometricAuthenticator` to replace the `LAContext` default.
+
+## WebSocket
+
+```swift
+let socket = URLSessionWebSocketProvider(headerProvider: {
+    ["Authorization": "Bearer \(auth.state.token?.accessToken ?? "")"]
+})
+
+func chat() async throws {
+    let messages = await socket.messages()
+    try await socket.connect(to: URL(string: "wss://chat.example.com/socket")!)
+    try await socket.send(text: "hello")
+    for await message in messages {
+        print(message)
+    }
+}
+```
+
+Handshake headers are your responsibility: the allowed-host rule of `AuthenticatedNetworkClient` does
+not apply to sockets, so only send a token to URLs you trust. An unexpected drop reconnects up to
+three times; `disconnect()` stops that. Streams end on `dispose()`. Pings are sent every 30 seconds
+(`heartbeatInterval: 0` turns them off).
+
+## Push notifications
+
+```swift
+let push = SyzygyPushProvider(storage: KeychainStorageProvider())
+
+func setUpPush() async {
+    push.onToken { token in print(token == nil ? "remove the token" : "send the token to your server") }
+    push.onNotification { payload in print(payload.title ?? "", payload.data) }
+    push.onNotificationTap { payload in print("open", payload.route ?? "/") }
+    _ = await push.requestPermission()
+}
+```
+
+A tap that arrives before the first tap listener is kept and delivered to it. Keep the returned
+`PushSubscription` to `cancel()` a listener.
+
+### APNs hookup
+
+1. Xcode → target → Signing & Capabilities → *Push Notifications* (and *Background Modes → Remote
+   notifications* for `content-available` pushes).
+2. After permission is granted, call `UIApplication.shared.registerForRemoteNotifications()`.
+3. Forward the callbacks:
+
+```swift
+#if canImport(UIKit)
+import UIKit
+import UserNotifications
+
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        push.registerToken(token)
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        push.handleNotification(notification.request.content.userInfo)
+        return [.banner, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        push.handleNotificationTap(response.notification.request.content.userInfo)
+    }
+}
+#endif
+```
+
+### FCM hookup
+
+Services has no Firebase dependency. Add the Firebase Messaging SDK to your **app** only, then:
+
+1. Set up APNs as above and hand the APNs token to Firebase (`Messaging.messaging().apnsToken`).
+2. In `MessagingDelegate.messaging(_:didReceiveRegistrationToken:)`, call
+   `push.registerToken(fcmToken)` with the string. Do this instead of registering the APNs `Data`.
+3. Forward `userInfo` to `handleNotification` / `handleNotificationTap` exactly as above. APNs, FCM
+   `{notification, data}` and flat maps are all parsed.
+
+## Testing
+
+`SyzygyServicesTesting` has `ConsoleAnalyticsProvider`, `ConsoleCrashReporter`,
+`InMemoryRemoteConfigProvider` and `MockBackoffClock`.
+
+```swift
+import SyzygyServicesTesting
+
+let analytics = ConsoleAnalyticsProvider() // prints in debug builds only, redacted
+let crashes = ConsoleCrashReporter()
+let config = InMemoryRemoteConfigProvider(initialValues: ["limit": 10])
+let fastRetries = URLSessionNetworkClient(clock: MockBackoffClock())
+```
 
 ---
 
 ## Ecosystem
 
 This repo is part of the **Syzygy** cross-platform mobile ecosystem. See the [ecosystem architecture](https://github.com/Syzygy-Hub/.github/blob/main/engineering/architecture/syzygy-ecosystem.md) for how the layers fit together.
-
----
-
-## Push Notifications
-
-`SyzygyServices` ships a ready-to-use APNs integration via `APNSPushProvider`.
-
-### Quick-start
-
-```swift
-import SyzygyServices
-
-let push = APNSPushProvider()
-
-// 1. Request permission
-let granted = await push.requestPermission()
-
-// 2. Register the device token (call from AppDelegate)
-func application(_ application: UIApplication,
-                 didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-    push.registerToken(deviceToken)
-    // Upload push.deviceTokenString to your server here
-}
-
-// 3. Register a notification handler
-push.onNotification { payload in
-    print("Received: \(payload.title) — \(payload.body)")
-}
-
-// 4. Deliver incoming notifications (call from UNUserNotificationCenterDelegate)
-push.handleNotification(NotificationPayload.makeAlert(title: "Hello", body: "World"))
-```
-
-### Factory helpers
-
-| Helper | Use case |
-|---|---|
-| `NotificationPayload.makeAlert(title:body:userInfo:)` | Standard user-visible alert (has `aps.alert`) |
-| `NotificationPayload.makeBackground(action:userInfo:)` | Silent background refresh (`aps.content-available = 1`) |
-| `NotificationPayload.makeBadge(count:body:)` | Badge-count update (`aps.badge`) |
-
-### APNs integration steps
-
-1. **Enable capability** — Xcode → target → Signing & Capabilities → *Push Notifications*
-2. **Register** — call `UIApplication.shared.registerForRemoteNotifications()` after permission is granted
-3. **Upload token** — send `APNSPushProvider.deviceTokenString` to your backend
-4. **Handle alerts** — implement `UNUserNotificationCenterDelegate` and pass payloads to `handleNotification(_:)`
-5. **Background mode** — enable *Background Modes → Remote notifications* for `content-available` payloads
-
-Full inline documentation is in `Sources/SyzygyServices/PushNotifications/PushProvider.swift`.
 
 ---
 

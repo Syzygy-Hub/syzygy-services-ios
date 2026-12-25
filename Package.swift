@@ -12,10 +12,14 @@ let package = Package(
         .library(
             name: "SyzygyServices",
             targets: ["SyzygyServices"]
+        ),
+        .library(
+            name: "SyzygyServicesTesting",
+            targets: ["SyzygyServicesTesting"]
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/Syzygy-Hub/syzygy-foundation-ios", from: "3.0.0")
+        .package(url: "https://github.com/Syzygy-Hub/syzygy-foundation-ios", from: "3.5.0")
     ],
     targets: [
         .target(
@@ -25,9 +29,20 @@ let package = Package(
             ],
             path: "Sources/SyzygyServices"
         ),
+        .target(
+            name: "SyzygyServicesTesting",
+            dependencies: [
+                "SyzygyServices",
+                .product(name: "SyzygyFoundation", package: "syzygy-foundation-ios")
+            ],
+            path: "Sources/SyzygyServicesTesting"
+        ),
         .testTarget(
             name: "SyzygyServicesTests",
-            dependencies: ["SyzygyServices"],
+            dependencies: [
+                "SyzygyServices",
+                "SyzygyServicesTesting"
+            ],
             path: "Tests/SyzygyServicesTests"
         )
     ]

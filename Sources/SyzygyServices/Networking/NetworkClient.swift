@@ -1,66 +1,18 @@
 import Foundation
 import SyzygyFoundation
 
-// MARK: - Interceptor Protocol
-
-/// A request/response interceptor that can modify or observe network traffic.
-public protocol RequestInterceptor: Sendable {
-    /// Called before a request is sent. Returns the (possibly modified) request.
-    func adapt(_ request: NetworkRequest) async throws -> NetworkRequest
-    /// Called after a response is received.
-    func didReceive(_ response: NetworkResponse, for request: NetworkRequest)
-}
-
-public extension RequestInterceptor {
-    func adapt(_ request: NetworkRequest) async throws -> NetworkRequest { request }
-    func didReceive(_ response: NetworkResponse, for request: NetworkRequest) {}
-}
-
-// MARK: - NetworkServiceError
-
-/// A network-layer error conforming to `SyzygyError`.
-public struct NetworkServiceError: SyzygyError {
-    public let code: SyzygyErrorCode
-    public let message: String
-    public let severity: SyzygyErrorSeverity
-    public let underlyingError: (any Error)?
-
-    /// Creates a `NetworkServiceError`.
-    public init(
-        code: SyzygyErrorCode,
-        message: String,
-        severity: SyzygyErrorSeverity = .error,
-        underlyingError: (any Error)? = nil
-    ) {
-        self.code = code
-        self.message = message
-        self.severity = severity
-        self.underlyingError = underlyingError
-    }
-}
-
-// MARK: - BackoffClock
-
-/// A clock abstraction used by `URLSessionNetworkClient` for retry back-off delays.
-///
-/// Inject a `MockBackoffClock` in tests to make retry timing deterministic and
-/// instantaneous, matching the coroutine-test-scheduler pattern on Android.
-public protocol BackoffClock: Sendable {
-    /// Suspends the caller for the given number of nanoseconds.
-    func sleep(nanoseconds: UInt64) async throws
-}
-
-/// The default `BackoffClock` that delegates to `Task.sleep`.
-public struct TaskBackoffClock: BackoffClock {
-    public init() {}
-    public func sleep(nanoseconds: UInt64) async throws {
-        try await Task.sleep(nanoseconds: nanoseconds)
-    }
-}
-
 // MARK: - URLSessionNetworkClient
 
-/// A URLSession-backed `NetworkClientProtocol` with interceptors and exponential-backoff retry.
+/// A URLSession-backed `NetworkClientProtocol` with interceptors and retry.
+///
+/// - Every final non-2xx response throws `NetworkServiceError`.
+/// - Only `GET`, `HEAD`, `PUT`, `DELETE`, or a request with an `Idempotency-Key` header, is retried,
+///   on transport errors, timeouts and statuses 408, 429, 500, 502, 503 and 504.
+/// - `timeoutSeconds` limits each attempt as a whole, including reading the body.
+/// - Cancelling the calling task throws `CancellationError` and is never retried.
+/// - `Authorization` is removed from redirects that leave the original origin.
+/// - A token refresh by `SyzygyAuthProvider` never follows a redirect.
+@available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 public actor URLSessionNetworkClient: NetworkClientProtocol {
 
     private let session: URLSession
@@ -69,18 +21,17 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
     private let maxRetries: Int
     private let clock: any BackoffClock
     private let logger: (any LoggerProtocol)?
-    nonisolated(unsafe) private var isDisposed = false
+    private let inFlight = ExchangeRegistry()
 
     /// Initialises the client with an injected URLSession.
     ///
     /// The caller retains ownership of the session; `dispose()` will **not** invalidate it.
     /// - Parameters:
-    ///   - session: The URLSession to use. Defaults to `.shared`.
+    ///   - session: The URLSession to use. Defaults to `.shared`. Pass your own for certificate pinning.
     ///   - interceptors: Request/response interceptors applied in order.
-    ///   - maxRetries: Maximum retry attempts with exponential backoff (default 3).
-    ///   - clock: Back-off clock used for retry delays. Defaults to `TaskBackoffClock`
-    ///     (real `Task.sleep`). Inject a `MockBackoffClock` in tests for deterministic timing.
-    ///   - logger: Optional logger for request/response/error diagnostics. `nil` = zero overhead.
+    ///   - maxRetries: Maximum retries after the first attempt (default 3; 0 disables retry).
+    ///   - clock: Back-off clock used for retry delays.
+    ///   - logger: Optional logger for diagnostics. Sensitive values are redacted; bodies are never logged.
     public init(
         session: URLSession = .shared,
         interceptors: [any RequestInterceptor] = [],
@@ -91,7 +42,7 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
         self.session = session
         self.ownsSession = false
         self.interceptors = interceptors
-        self.maxRetries = maxRetries
+        self.maxRetries = max(0, maxRetries)
         self.clock = clock
         self.logger = logger
     }
@@ -99,12 +50,6 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
     /// Initialises the client by creating a new URLSession internally.
     ///
     /// The client owns the created session and will invalidate it on `dispose()`.
-    /// - Parameters:
-    ///   - configuration: URLSession configuration for the internally-created session.
-    ///   - interceptors: Request/response interceptors applied in order.
-    ///   - maxRetries: Maximum retry attempts with exponential backoff (default 3).
-    ///   - clock: Back-off clock used for retry delays.
-    ///   - logger: Optional logger for diagnostics.
     public init(
         configuration: URLSessionConfiguration,
         interceptors: [any RequestInterceptor] = [],
@@ -115,17 +60,15 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
         self.session = URLSession(configuration: configuration)
         self.ownsSession = true
         self.interceptors = interceptors
-        self.maxRetries = maxRetries
+        self.maxRetries = max(0, maxRetries)
         self.clock = clock
         self.logger = logger
     }
 
-    /// Cancels all pending tasks and marks the client as disposed.
-    /// After calling this, `execute(_:)` throws `NetworkServiceError` with code `.cancelled`.
-    /// The underlying URLSession is only invalidated when the client owns it (i.e. it was
-    /// created via `init(configuration:…)`). Injected sessions are left intact.
+    /// Cancels this client's in-flight requests; later calls throw with code `.cancelled`.
+    /// The URLSession is only invalidated when the client created it.
     public nonisolated func dispose() {
-        isDisposed = true
+        inFlight.dispose()
         if ownsSession {
             session.invalidateAndCancel()
         }
@@ -133,76 +76,81 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
 
     /// Executes the given network request, applying interceptors and retry logic.
     public func execute(_ request: NetworkRequest) async throws -> NetworkResponse {
-        guard !isDisposed else {
-            throw NetworkServiceError(code: .cancelled, message: "NetworkClient has been disposed")
-        }
-        // Log request — redact sensitive headers to avoid leaking credentials.
-        if let logger {
-            let safeHeaders = request.headers.filter { pair in
-                !Self.redactedHeaders.contains(pair.key.lowercased())
-            }
-            logger.debug(
-                "→ \(request.method.rawValue) \(request.url)",
-                metadata: [
-                    "headers": safeHeaders.map { "\($0.key): \($0.value)" }.joined(separator: ", "),
-                    "bodySize": "\(request.body?.count ?? 0)"
-                ]
-            )
-        }
+        try await execute(request, followRedirects: true)
+    }
+
+    /// `followRedirects: false` is for requests whose body must not be sent anywhere else.
+    func execute(_ request: NetworkRequest, followRedirects: Bool) async throws -> NetworkResponse {
+        guard !inFlight.isDisposed else { throw NetworkServiceError.disposed }
         var adapted = request
         for interceptor in interceptors {
             adapted = try await interceptor.adapt(adapted)
         }
-        return try await executeWithRetry(adapted, attempt: 0)
+        logRequest(adapted)
+
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            let retriesLeft = attempt < maxRetries && Self.isRepeatable(adapted)
+            var retryAfter: Double?
+            do {
+                let response = try await perform(adapted, followRedirects: followRedirects)
+                for interceptor in interceptors {
+                    interceptor.didReceive(response, for: adapted)
+                }
+                if response.isSuccess { return response }
+                guard retriesLeft, Self.retryableStatuses.contains(response.statusCode) else {
+                    throw fail(.status(response), for: adapted)
+                }
+                retryAfter = Self.retryAfter(in: response.headers)
+            } catch let error as NetworkServiceError {
+                throw error
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                if inFlight.isDisposed { throw NetworkServiceError.disposed }
+                guard retriesLeft, Self.isTransient(error) else {
+                    throw fail(Self.map(error), for: adapted)
+                }
+            }
+            try await clock.sleep(nanoseconds: Backoff.nanoseconds(attempt: attempt, retryAfter: retryAfter))
+            if inFlight.isDisposed { throw NetworkServiceError.disposed }
+            attempt += 1
+        }
     }
 
     // MARK: - Private
 
-    /// Headers whose values must never appear in logs. Comparison is case-insensitive.
-    private static let redactedHeaders: Set<String> = [
-        "authorization", "cookie", "x-api-key", "proxy-authorization"
+    private static let retryableStatuses: Set<Int> = [408, 429, 500, 502, 503, 504]
+
+    private static let transientCodes: Set<URLError.Code> = [
+        .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .dnsLookupFailed,
+        .notConnectedToInternet, .secureConnectionFailed, .badServerResponse, .cannotParseResponse,
+        .zeroByteResource, .resourceUnavailable, .internationalRoamingOff, .callIsActive, .dataNotAllowed
     ]
 
-    private func executeWithRetry(_ request: NetworkRequest, attempt: Int) async throws -> NetworkResponse {
-        do {
-            let start = Date()
-            let response = try await performRequest(request)
-            let elapsed = Date().timeIntervalSince(start)
-            // Log response
-            logger?.debug(
-                "← \(response.statusCode) \(request.url)",
-                metadata: ["durationMs": String(format: "%.0f", elapsed * 1000), "bodySize": "\(response.data.count)"]
-            )
-            for interceptor in interceptors {
-                interceptor.didReceive(response, for: request)
-            }
-            if response.isServerError && attempt < maxRetries {
-                try await backoff(attempt)
-                return try await executeWithRetry(request, attempt: attempt + 1)
-            }
-            if response.isClientError {
-                throw clientError(for: response)
-            }
-            return response
-        } catch let error as NetworkServiceError {
-            let meta = ["code": error.code.rawValue]
-            logger?.error("✗ \(request.method.rawValue) \(request.url)", error: error, metadata: meta)
-            throw error
-        } catch {
-            if attempt < maxRetries && isRetryable(error) {
-                try await backoff(attempt)
-                return try await executeWithRetry(request, attempt: attempt + 1)
-            }
-            let mapped = mapError(error)
-            let meta = ["code": mapped.code.rawValue]
-            logger?.error("✗ \(request.method.rawValue) \(request.url)", error: mapped, metadata: meta)
-            throw mapped
+    private static func isRepeatable(_ request: NetworkRequest) -> Bool {
+        switch request.method {
+        case .get, .head, .put, .delete: return true
+        case .post, .patch:
+            return request.headers.keys.contains { $0.caseInsensitiveCompare("Idempotency-Key") == .orderedSame }
         }
     }
 
-    private func performRequest(_ request: NetworkRequest) async throws -> NetworkResponse {
+    private static func isTransient(_ error: any Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        return transientCodes.contains(urlError.code)
+    }
+
+    private static func retryAfter(in headers: [String: String]) -> Double? {
+        guard let raw = headers.first(where: { $0.key.caseInsensitiveCompare("Retry-After") == .orderedSame }),
+              let seconds = Double(raw.value.trimmingCharacters(in: .whitespaces)),
+              seconds.isFinite, seconds >= 0 else { return nil }
+        return seconds
+    }
+
+    private func perform(_ request: NetworkRequest, followRedirects: Bool) async throws -> NetworkResponse {
         guard let url = URL(string: request.url) else {
-            throw NetworkServiceError(code: .unknown, message: "Invalid URL: \(request.url)")
+            throw NetworkServiceError(code: .unknown, message: "Invalid URL")
         }
         var urlRequest = URLRequest(url: url, timeoutInterval: request.timeoutSeconds)
         urlRequest.httpMethod = request.method.rawValue
@@ -210,64 +158,95 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
         for (key, value) in request.headers {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
-        let (data, response) = try await session.data(for: urlRequest)
+
+        let exchange = HTTPExchange()
+        let id = inFlight.add(exchange)
+        defer { inFlight.remove(id) }
+
+        let start = Date()
+        let (data, response) = try await exchange.run(
+            urlRequest, on: session, timeout: request.timeoutSeconds, followRedirects: followRedirects
+        )
         guard let http = response as? HTTPURLResponse else {
             throw NetworkServiceError(code: .unknown, message: "Non-HTTP response")
         }
-        let headers = (http.allHeaderFields as? [String: String]) ?? [:]
+        let headers = http.allHeaderFields.reduce(into: [String: String]()) { result, pair in
+            result["\(pair.key)"] = "\(pair.value)"
+        }
+        logger?.debug(
+            "← \(http.statusCode) \(Redaction.redactURL(request.url))",
+            metadata: [
+                "durationMs": String(format: "%.0f", Date().timeIntervalSince(start) * 1000),
+                "bodySize": "\(data.count)"
+            ]
+        )
         return NetworkResponse(statusCode: http.statusCode, data: data, headers: headers)
     }
 
-    private func clientError(for response: NetworkResponse) -> NetworkServiceError {
+    private func logRequest(_ request: NetworkRequest) {
+        guard let logger else { return }
+        let headers = Redaction.redactMap(request.headers)
+        logger.debug(
+            "→ \(request.method.rawValue) \(Redaction.redactURL(request.url))",
+            metadata: [
+                "headers": headers.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: ", "),
+                "bodySize": "\(request.body?.count ?? 0)"
+            ]
+        )
+    }
+
+    private func fail(_ error: NetworkServiceError, for request: NetworkRequest) -> NetworkServiceError {
+        // The underlying error can carry the full URL, so it is not handed to the logger.
+        logger?.error(
+            "✗ \(request.method.rawValue) \(Redaction.redactURL(request.url))",
+            metadata: ["code": error.code.rawValue]
+        )
+        return error
+    }
+
+    private static func map(_ error: any Error) -> NetworkServiceError {
         let code: SyzygyErrorCode
-        switch response.statusCode {
-        case 401: code = .unauthenticated
-        case 403: code = .forbidden
-        case 404: code = .notFound
-        default: code = SyzygyErrorCode(rawValue: "client_error_\(response.statusCode)")
+        let message: String
+        switch (error as? URLError)?.code {
+        case .timedOut?: (code, message) = (.timeout, "Request timed out")
+        case .cancelled?: (code, message) = (.cancelled, "Request cancelled")
+        case .some: (code, message) = (.networkUnavailable, error.localizedDescription)
+        case nil: (code, message) = (.unknown, error.localizedDescription)
         }
-        return NetworkServiceError(code: code, message: "HTTP \(response.statusCode)")
+        return NetworkServiceError(code: code, message: message, underlyingError: error)
+    }
+}
+
+// MARK: - ExchangeRegistry
+
+/// Tracks in-flight exchanges so `dispose()` can cancel them without touching the session.
+@available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
+private final class ExchangeRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var exchanges: [UUID: HTTPExchange] = [:]
+    private var disposed = false
+
+    var isDisposed: Bool { lock.withLock { disposed } }
+
+    func add(_ exchange: HTTPExchange) -> UUID {
+        let id = UUID()
+        let cancelNow = lock.withLock { () -> Bool in
+            exchanges[id] = exchange
+            return disposed
+        }
+        if cancelNow { exchange.cancel() }
+        return id
     }
 
-    private func mapError(_ error: any Error) -> NetworkServiceError {
-        let nsError = error as NSError
-        if nsError.code == NSURLErrorTimedOut {
-            return NetworkServiceError(code: .timeout, message: "Request timed out", underlyingError: error)
-        }
-        if nsError.code == NSURLErrorCancelled {
-            return NetworkServiceError(code: .cancelled, message: "Request cancelled", underlyingError: error)
-        }
-        if nsError.domain == NSURLErrorDomain {
-            return NetworkServiceError(
-                code: .networkUnavailable, message: nsError.localizedDescription, underlyingError: error
-            )
-        }
-        return NetworkServiceError(code: .unknown, message: error.localizedDescription, underlyingError: error)
+    func remove(_ id: UUID) {
+        lock.withLock { exchanges[id] = nil }
     }
 
-    private func isRetryable(_ error: any Error) -> Bool {
-        let nsError = error as NSError
-        guard nsError.domain == NSURLErrorDomain else { return false }
-        let retryCodes: [Int] = [
-            NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet
-        ]
-        return retryCodes.contains(nsError.code)
-    }
-
-    // Canonical backoff policy (all 4 platforms must match):
-    // delay = random(0, min(cap, base * multiplier^attempt))
-    private static let backoffBaseMs: Double = 500
-    private static let backoffMultiplier: Double = 2.0
-    private static let backoffCapMs: Double = 8_000
-    static let maxRetryAttempts: Int = 3
-
-    private func backoff(_ attempt: Int) async throws {
-        let base = URLSessionNetworkClient.backoffBaseMs
-        let cap = URLSessionNetworkClient.backoffCapMs
-        let multiplier = URLSessionNetworkClient.backoffMultiplier
-        let ceiling = min(cap, base * pow(multiplier, Double(attempt)))
-        let delayMs = Double.random(in: 0...ceiling)
-        let nanoseconds = UInt64(delayMs * 1_000_000)
-        try await clock.sleep(nanoseconds: nanoseconds)
+    func dispose() {
+        let current = lock.withLock { () -> [HTTPExchange] in
+            disposed = true
+            return Array(exchanges.values)
+        }
+        current.forEach { $0.cancel() }
     }
 }
