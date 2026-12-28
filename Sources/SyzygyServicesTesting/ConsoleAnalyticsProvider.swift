@@ -29,7 +29,7 @@ public final class ConsoleAnalyticsProvider: SyzygyFoundation.AnalyticsProvider,
             return properties
         }
         let redacted = Redaction.redactValues(enriched)
-        log("[Analytics] event=\(event.name) properties=\(redacted) ts=\(event.timestamp.millisecondsSinceEpoch)")
+        log("[Analytics] event=\(Redaction.redactText(event.name)) properties=\(redacted) ts=\(event.timestamp.millisecondsSinceEpoch)")
     }
 
     /// The enriched properties of the most recently tracked event.

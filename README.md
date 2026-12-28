@@ -222,7 +222,8 @@ Call `connectivity.dispose()` when you no longer need it.
 
 Secrets are hidden in logged URLs, URLs inside text, headers, analytics properties, crash metadata and
 breadcrumbs, by key name (ignoring case, `-` and `_`): passwords, tokens, API keys, signatures, card
-and similar fields. In URL query and fragment parameters, `key` and `sig` are hidden too.
+and similar fields. In a URL, the userinfo and the whole fragment are hidden, and in query parameters `key`
+and `sig` are hidden too.
 
 ## Clocks
 

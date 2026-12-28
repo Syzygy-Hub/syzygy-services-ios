@@ -12,12 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `NWPathConnectivityProvider`, an online/offline detector
 - Initialisers taking a Foundation `TimeProvider` for token expiry, remote config age, log durations and breadcrumbs
-- More redacted keys, and `key` and `sig` in URL query and fragment parameters
+- More redacted keys, and `key` and `sig` in URL query parameters
 - What a biometric check does not protect, in the README and doc comments
 
 ### Fixed
 - Redacting long text no longer takes quadratic time
-- Secrets after a `?` inside a URL fragment (`#/callback?token=x`) are now redacted
+- URLs in analytics event names are redacted
+- A URL fragment is now hidden whole, and query names are also read after `;`
+- A URL inside text now ends only at white space, quotes, `<` or `>`, so `,`, `}` and `]` no longer cut a secret short
 - A rejected `refresh()` now returns only after the old token has been removed; `signOut()` during the storage write wins
 
 ## [3.5.0] - 2026-12-25

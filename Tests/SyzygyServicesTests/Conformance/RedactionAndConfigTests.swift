@@ -13,12 +13,12 @@ struct RedactionAndConfigTests {
         #expect(keys.map(Redaction.isSensitive) == [true, true, true, true, false])
     }
 
-    @Test("URLs: userinfo, query and fragment secrets are redacted")
+    @Test("URLs: userinfo, query secrets and the fragment are redacted")
     func redactURLs() {
         #expect(Redaction.redactURL("https://bob:pw@h.test/p?page=1&Api_Key=k#access_token=t&x=1")
-            == "https://<redacted>@h.test/p?page=1&Api_Key=<redacted>#access_token=<redacted>&x=1")
+            == "https://<redacted>@h.test/p?page=1&Api_Key=<redacted>#<redacted>")
         #expect(Redaction.redactText("failed: https://h.test/?token=abc, retry")
-            == "failed: https://h.test/?token=<redacted>, retry")
+            == "failed: https://h.test/?token=<redacted> retry")
     }
 
     @Test("Analytics properties are redacted when nested")
@@ -29,6 +29,17 @@ struct RedactionAndConfigTests {
         #expect(redacted == [
             "user": ["email": "<redacted>", "plan": "pro"], "list": [["session_id": "<redacted>"]]
         ])
+    }
+
+    @Test("Event and screen names are redacted")
+    func redactNames() {
+        let lines = Locked<[String]>([])
+        let analytics = ConsoleAnalyticsProvider()
+        analytics.logger = { line in lines.mutate { $0.append(line) } }
+        analytics.track(AnalyticsEvent(name: "open https://h.test/?token=s1-secret"))
+        analytics.trackScreen("https://h.test/?otp=s2-secret")
+        #expect(lines.value.count == 2)
+        #expect(!lines.value.joined().contains("-secret"), "\(lines.value)")
     }
 
     @Test("Crash output redacts messages, metadata, breadcrumbs and error URLs")

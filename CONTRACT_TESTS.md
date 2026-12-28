@@ -45,7 +45,7 @@ they run on macOS.
 ## RedactionAndConfig
 
 - redact-keys: matching ignores case, dashes and underscores
-- URLs: userinfo, query and fragment secrets are redacted
+- URLs: userinfo, query secrets and the fragment are redacted
 - Analytics properties are redacted when nested
 - Crash output redacts messages, metadata, breadcrumbs and error URLs
 - config-types: whole numbers only, no coercion, nested values are harmless

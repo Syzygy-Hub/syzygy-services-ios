@@ -13,7 +13,8 @@ struct RedactionTimingTests {
         ("a", long("a")), ("a?", long("a?")), ("?a", long("?a")), ("a://", long("a://")), ("@", long("@")),
         ("https:// and letters", "https://" + long("a")), ("letters and ://", long("a") + "://x"),
         ("many URLs", long("https://h.test/?token=t ")),
-        ("fragment ?a=", "https://h/#" + long("?a=")), ("fragment &?", "https://h/#" + long("&?"))
+        ("fragment", "https://h/#" + long("?a=")), ("query ?;", "https://h/?" + long("?a;")),
+        ("query names", "https://h/?" + long(";a="))
     ]
 
     @Test("100,000 characters are redacted in under a second", arguments: inputs.map(\.name))
@@ -40,25 +41,47 @@ struct RedactionTimingTests {
         #expect(!Redaction.isSensitive("pinned") && !Redaction.isSensitive("page"))
     }
 
-    @Test("key and sig are hidden as URL parameters only")
+    @Test("key and sig are hidden as URL query parameters only")
     func parameterOnlyKeys() {
         #expect(Redaction.redactURL("https://h.test/p?key=1&Sig=2&monkey=3#key=4")
-            == "https://h.test/p?key=<redacted>&Sig=<redacted>&monkey=3#key=<redacted>")
+            == "https://h.test/p?key=<redacted>&Sig=<redacted>&monkey=3#<redacted>")
         #expect(Redaction.redactMap(["key": "1", "sig": "2"]) == ["key": "1", "sig": "2"])
     }
 
-    @Test("Secrets after a ? inside a fragment are hidden", arguments: [
-        ("https://h/#/cb?token=x", "https://h/#/cb?token=<redacted>"),
-        ("https://h/#/cb?page=2&key=k&sig=s", "https://h/#/cb?page=2&key=<redacted>&sig=<redacted>"),
-        ("https://h/#/cb?key=k", "https://h/#/cb?key=<redacted>"),
-        ("https://h/#/a?x=1?Sig=s&y=2", "https://h/#/a?x=1?Sig=<redacted>&y=2"),
-        ("https://h/?page=1#/cb?access_token=t", "https://h/?page=1#/cb?access_token=<redacted>"),
-        ("https://h/#token=ab?cd&x=1", "https://h/#token=<redacted>&x=1"),
-        ("https://h/#/cb?monkey=1", "https://h/#/cb?monkey=1")
-    ])
-    func fragmentQuery(input: String, expected: String) {
-        #expect(Redaction.redactURL(input) == expected)
-        #expect(Redaction.redactText("at \(input) now") == "at \(expected) now")
+    /// The pairs every platform tests, from the 3.5.7 specification.
+    private static let sharedPairs: [(String, String)] = [
+        ("https://user:pw@h.test/p", "https://<redacted>@h.test/p"),
+        ("https://a@b@h.test/", "https://<redacted>@h.test/"),
+        ("https://h.test/a@b?x=1", "https://h.test/a@b?x=1"),
+        ("https://h.test?email=a@b.com", "https://h.test?email=<redacted>"),
+        ("https://h.test/p?token=abc&page=2", "https://h.test/p?token=<redacted>&page=2"),
+        ("https://h.test/p?ids=1,2&key=k1&sig=s1", "https://h.test/p?ids=1,2&key=<redacted>&sig=<redacted>"),
+        ("https://h.test/p?a=1;token=x", "https://h.test/p?a=1;token=<redacted>"),
+        ("https://h.test/p?access%5Ftoken=x", "https://h.test/p?access%5Ftoken=<redacted>"),
+        ("https://h.test/p?q=a+b&flag", "https://h.test/p?q=a+b&flag"),
+        ("https://h.test/#/cb?token=x", "https://h.test/#<redacted>"),
+        ("https://h.test/#", "https://h.test/#"),
+        ("Failed GET https://h.test/p?api_key=abc (500)", "Failed GET https://h.test/p?api_key=<redacted> (500)"),
+        ("\"https://h.test/p?password=a,b}c\" done", "\"https://h.test/p?password=<redacted>\" done"),
+        (
+            "from https://a.test/?otp=1 to wss://u@b.test/x",
+            "from https://a.test/?otp=<redacted> to wss://<redacted>@b.test/x"
+        ),
+        ("1https://h.test/?token=x", "1https://h.test/?token=<redacted>"),
+        ("no url: token=abc", "no url: token=abc")
+    ]
+
+    @Test("Every platform gives these outputs", arguments: sharedPairs)
+    func shared(input: String, expected: String) {
+        #expect(Redaction.redactText(input) == expected)
+        #expect(Redaction.redact(key: "note", value: input) == expected)
+        if input.hasPrefix("https://") { #expect(Redaction.redactURL(input) == expected) }
+    }
+
+    @Test("A combining mark cannot hide a separator")
+    func combiningMarks() {
+        #expect(Redaction.redactURL("https://h/?token=\u{301}x#\u{301}y")
+            == "https://h/?token=<redacted>#<redacted>")
     }
 
     @Test("URLs are found in text as before", arguments: [
@@ -66,7 +89,7 @@ struct RedactionTimingTests {
         ("(wss://u:p@h/?otp=1)", "(wss://<redacted>@h/?otp=<redacted>"),
         ("\"https://h/?pin=1\" and <http://h/?cvv=2>", "\"https://h/?pin=<redacted>\" and <http://h/?cvv=<redacted>>"),
         ("://h/?pin=1 and 1://h?pin=1 and a:// b", "://h/?pin=1 and 1://h?pin=1 and a:// b"),
-        ("héllo https://h/é?ssn=é, ok", "héllo https://h/é?ssn=<redacted>, ok")
+        ("héllo https://h/é?ssn=é, ok", "héllo https://h/é?ssn=<redacted> ok")
     ])
     func urlsInText(input: String, expected: String) {
         #expect(Redaction.redactText(input) == expected)

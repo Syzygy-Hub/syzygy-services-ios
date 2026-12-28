@@ -20,7 +20,7 @@ package enum Redaction {
         "xamzcredential", "cardnumber", "creditcard", "cvv", "cvc", "ssn"
     ]
 
-    /// Too common to hide everywhere, so only hidden as URL query and fragment parameters.
+    /// Too common to hide everywhere, so only hidden as URL query parameters.
     private static let sensitiveParameters: Set<String> = ["key", "sig"]
 
     package static func isSensitive(_ key: String) -> Bool {
@@ -58,11 +58,13 @@ package enum Redaction {
         }
     }
 
-    /// Redacts userinfo, and sensitive query and fragment values, of a single URL.
+    /// Redacts the userinfo, sensitive query values and the whole fragment of a single URL.
+    ///
+    /// Works on Unicode scalars, so a combining mark cannot hide a `#`, `?`, `@` or `=`.
     package static func redactURL(_ url: String) -> String {
-        var rest = Substring(url)
-        var fragment: Substring?
-        var query: Substring?
+        var rest = url.unicodeScalars[...]
+        var fragment: Substring.UnicodeScalarView?
+        var query: Substring.UnicodeScalarView?
         if let hash = rest.firstIndex(of: "#") {
             fragment = rest[rest.index(after: hash)...]
             rest = rest[..<hash]
@@ -71,16 +73,16 @@ package enum Redaction {
             query = rest[rest.index(after: mark)...]
             rest = rest[..<mark]
         }
-        var result = redactUserInfo(String(rest))
-        if let query { result += "?" + redactPairs(query) }
-        if let fragment { result += "#" + redactFragment(fragment) }
+        var result = redactUserInfo(rest)
+        if let query { result += "?" + redactQuery(query) }
+        if let fragment { result += fragment.isEmpty ? "#" : "#" + placeholder }
         return result
     }
 
     /// Applies `redactURL` to every URL found inside free text.
     ///
     /// A URL is a scheme (a letter, then letters, digits, `+`, `.` or `-`), `://`, and everything up to
-    /// white space or one of `"'<>,}]`. It is found by one pass over the text, not by a regular
+    /// white space or one of `"'<>`. It is found by one pass over the text, not by a regular
     /// expression, so that long input takes linear time.
     package static func redactText(_ text: String) -> String {
         let scalars = text.unicodeScalars
@@ -139,43 +141,44 @@ package enum Redaction {
 
     private static func isURLScalar(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar {
-        case "\"", "'", "<", ">", ",", "}", "]": return false
+        case "\"", "'", "<", ">": return false
         default: return !scalar.properties.isWhitespace
         }
     }
 
-    private static func redactUserInfo(_ base: String) -> String {
-        guard let scheme = base.range(of: "://") else { return base }
-        let authority = base[scheme.upperBound...].prefix { $0 != "/" }
-        guard let at = authority.lastIndex(of: "@") else { return base }
-        var result = base
-        result.replaceSubrange(scheme.upperBound..<at, with: placeholder)
-        return result
+    /// Hides everything before the last `@` of the authority, which runs from `://` to the first `/`.
+    private static func redactUserInfo(_ base: Substring.UnicodeScalarView) -> String {
+        var index = base.startIndex
+        while index < base.endIndex {
+            if base[index] == ":", base[index...].dropFirst().starts(with: "//".unicodeScalars) {
+                let start = base.index(index, offsetBy: 3)
+                let authority = base[start...].prefix { $0 != "/" }
+                guard let at = authority.lastIndex(of: "@") else { break }
+                return string(base[..<start]) + placeholder + string(base[at...])
+            }
+            base.formIndex(after: &index)
+        }
+        return string(base)
     }
 
-    /// As `redactPairs`, also reading parameters after a `?`, as in `#/callback?token=x`. A hidden
-    /// value still runs to the next `&`.
-    private static func redactFragment(_ fragment: Substring) -> String {
-        fragment.split(separator: "&", omittingEmptySubsequences: false).map { pair -> String in
-            for part in pair.split(separator: "?", omittingEmptySubsequences: false) {
+    /// A name starts after `?`, `&` or `;`, and a hidden value runs to the next `&`.
+    private static func redactQuery(_ query: Substring.UnicodeScalarView) -> String {
+        query.split(separator: "&", omittingEmptySubsequences: false).map { pair -> String in
+            for part in pair.split(omittingEmptySubsequences: false, whereSeparator: { $0 == ";" || $0 == "?" }) {
                 guard let equals = part.firstIndex(of: "=") else { continue }
-                if isSensitiveParameter(String(part[..<equals])) {
-                    return "\(pair[..<part.startIndex])\(part[..<equals])=\(placeholder)"
+                if isSensitiveParameter(string(part[..<equals])) {
+                    return string(pair[...equals]) + placeholder
                 }
             }
-            return String(pair)
+            return string(pair)
         }.joined(separator: "&")
     }
 
-    private static func isSensitiveParameter(_ key: String) -> Bool {
-        isSensitive(key) || sensitiveParameters.contains(normalize(key))
+    private static func isSensitiveParameter(_ name: String) -> Bool {
+        isSensitive(name) || sensitiveParameters.contains(normalize(name))
     }
 
-    private static func redactPairs(_ pairs: Substring) -> String {
-        pairs.split(separator: "&", omittingEmptySubsequences: false).map { pair -> String in
-            guard let equals = pair.firstIndex(of: "=") else { return String(pair) }
-            let key = String(pair[..<equals])
-            return isSensitiveParameter(key) ? "\(key)=\(placeholder)" : String(pair)
-        }.joined(separator: "&")
+    private static func string(_ scalars: Substring.UnicodeScalarView) -> String {
+        String(String.UnicodeScalarView(scalars))
     }
 }
