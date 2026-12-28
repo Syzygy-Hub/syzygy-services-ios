@@ -11,13 +11,25 @@ package enum Redaction {
     private static let sensitiveKeys: Set<String> = [
         "authorization", "proxyauthorization", "cookie", "setcookie", "xapikey", "apikey",
         "token", "accesstoken", "refreshtoken", "idtoken", "password", "secret", "clientsecret",
-        "email", "userid", "uid", "traits", "sessionid"
+        "email", "userid", "uid", "traits", "sessionid",
+        "passwd", "pwd", "passcode", "pin", "otp", "apisecret", "apitoken", "authtoken",
+        "sessiontoken", "bearertoken", "privatetoken", "privatekey", "secretkey", "secretaccesskey",
+        "accesskey", "csrftoken", "xcsrftoken", "xauthtoken", "devicetoken", "pushtoken", "fcmtoken",
+        "codeverifier", "clientassertion", "assertion", "xgoogapikey", "subscriptionkey",
+        "ocpapimsubscriptionkey", "signature", "xamzsignature", "xamzsecuritytoken",
+        "xamzcredential", "cardnumber", "creditcard", "cvv", "cvc", "ssn"
     ]
 
+    /// Too common to hide everywhere, so only hidden as URL query and fragment parameters.
+    private static let sensitiveParameters: Set<String> = ["key", "sig"]
+
     package static func isSensitive(_ key: String) -> Bool {
+        sensitiveKeys.contains(normalize(key))
+    }
+
+    private static func normalize(_ key: String) -> String {
         let decoded = key.removingPercentEncoding ?? key
-        let normalized = decoded.lowercased().filter { $0 != "-" && $0 != "_" }
-        return sensitiveKeys.contains(normalized)
+        return decoded.lowercased().filter { $0 != "-" && $0 != "_" }
     }
 
     /// Redacts the value of a sensitive key. Other values have any URL inside them redacted.
@@ -61,22 +73,75 @@ package enum Redaction {
         }
         var result = redactUserInfo(String(rest))
         if let query { result += "?" + redactPairs(query) }
-        if let fragment { result += "#" + redactPairs(fragment) }
+        if let fragment { result += "#" + redactFragment(fragment) }
         return result
     }
 
     /// Applies `redactURL` to every URL found inside free text.
+    ///
+    /// A URL is a scheme (a letter, then letters, digits, `+`, `.` or `-`), `://`, and everything up to
+    /// white space or one of `"'<>,}]`. It is found by one pass over the text, not by a regular
+    /// expression, so that long input takes linear time.
     package static func redactText(_ text: String) -> String {
-        guard text.contains("://"),
-              let regex = try? NSRegularExpression(pattern: "[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"'<>,}\\]]+")
-        else { return text }
-        var result = text
-        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
-        for match in matches.reversed() {
-            guard let range = Range(match.range, in: result) else { continue }
-            result.replaceSubrange(range, with: redactURL(String(result[range])))
+        let scalars = text.unicodeScalars
+        let end = scalars.endIndex
+        var result = String.UnicodeScalarView()
+        var copied = scalars.startIndex
+        var index = scalars.startIndex
+        while index < end {
+            guard scalars[index] == ":", let body = indexAfterSeparator(in: scalars, at: index) else {
+                scalars.formIndex(after: &index)
+                continue
+            }
+            var start: String.Index?
+            var back = index
+            while back > copied {
+                let previous = scalars.index(before: back)
+                guard isSchemeScalar(scalars[previous]) else { break }
+                if isLetter(scalars[previous]) { start = previous }
+                back = previous
+            }
+            var stop = body
+            while stop < end, isURLScalar(scalars[stop]) { scalars.formIndex(after: &stop) }
+            guard let start, stop > body else {
+                scalars.formIndex(after: &index)
+                continue
+            }
+            result.append(contentsOf: scalars[copied..<start])
+            result.append(contentsOf: redactURL(String(String.UnicodeScalarView(scalars[start..<stop]))).unicodeScalars)
+            copied = stop
+            index = stop
         }
-        return result
+        guard copied > scalars.startIndex else { return text }
+        result.append(contentsOf: scalars[copied...])
+        return String(result)
+    }
+
+    /// The index after `://` when it starts at `colon`.
+    private static func indexAfterSeparator(
+        in scalars: String.UnicodeScalarView, at colon: String.Index
+    ) -> String.Index? {
+        var index = scalars.index(after: colon)
+        for _ in 0..<2 {
+            guard index < scalars.endIndex, scalars[index] == "/" else { return nil }
+            scalars.formIndex(after: &index)
+        }
+        return index
+    }
+
+    private static func isLetter(_ scalar: Unicode.Scalar) -> Bool {
+        ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar)
+    }
+
+    private static func isSchemeScalar(_ scalar: Unicode.Scalar) -> Bool {
+        isLetter(scalar) || ("0"..."9").contains(scalar) || scalar == "+" || scalar == "." || scalar == "-"
+    }
+
+    private static func isURLScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar {
+        case "\"", "'", "<", ">", ",", "}", "]": return false
+        default: return !scalar.properties.isWhitespace
+        }
     }
 
     private static func redactUserInfo(_ base: String) -> String {
@@ -88,11 +153,29 @@ package enum Redaction {
         return result
     }
 
+    /// As `redactPairs`, also reading parameters after a `?`, as in `#/callback?token=x`. A hidden
+    /// value still runs to the next `&`.
+    private static func redactFragment(_ fragment: Substring) -> String {
+        fragment.split(separator: "&", omittingEmptySubsequences: false).map { pair -> String in
+            for part in pair.split(separator: "?", omittingEmptySubsequences: false) {
+                guard let equals = part.firstIndex(of: "=") else { continue }
+                if isSensitiveParameter(String(part[..<equals])) {
+                    return "\(pair[..<part.startIndex])\(part[..<equals])=\(placeholder)"
+                }
+            }
+            return String(pair)
+        }.joined(separator: "&")
+    }
+
+    private static func isSensitiveParameter(_ key: String) -> Bool {
+        isSensitive(key) || sensitiveParameters.contains(normalize(key))
+    }
+
     private static func redactPairs(_ pairs: Substring) -> String {
         pairs.split(separator: "&", omittingEmptySubsequences: false).map { pair -> String in
             guard let equals = pair.firstIndex(of: "=") else { return String(pair) }
             let key = String(pair[..<equals])
-            return isSensitive(key) ? "\(key)=\(placeholder)" : String(pair)
+            return isSensitiveParameter(key) ? "\(key)=\(placeholder)" : String(pair)
         }.joined(separator: "&")
     }
 }

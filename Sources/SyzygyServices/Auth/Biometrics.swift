@@ -4,6 +4,10 @@ import LocalAuthentication
 #endif
 
 /// The biometric prompt used by `SyzygyAuthProvider`.
+///
+/// Limits: the answer is only a yes/no check inside the app. It does not encrypt or bind the stored
+/// token, and a jailbroken or modified app can bypass it, so the server must verify anything
+/// sensitive. Which biometrics count is decided by the platform or by the app's own adapter.
 @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 public protocol BiometricAuthenticator: Sendable {
     /// Whether biometrics are available and enrolled.
@@ -16,6 +20,8 @@ public protocol BiometricAuthenticator: Sendable {
 ///
 /// Face ID needs `NSFaceIDUsageDescription` in the app's Info.plist. Without it `isAvailable()`
 /// is `false` on a Face ID device, because showing the prompt would terminate the app.
+///
+/// See `BiometricAuthenticator` for what a biometric check does not protect.
 @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 public struct LocalBiometricAuthenticator: BiometricAuthenticator {
 

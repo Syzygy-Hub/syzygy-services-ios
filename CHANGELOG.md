@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.7] - 2026-12-28
+
+### Added
+- `NWPathConnectivityProvider`, an online/offline detector
+- Initialisers taking a Foundation `TimeProvider` for token expiry, remote config age, log durations and breadcrumbs
+- More redacted keys, and `key` and `sig` in URL query and fragment parameters
+- What a biometric check does not protect, in the README and doc comments
+
+### Fixed
+- Redacting long text no longer takes quadratic time
+- Secrets after a `?` inside a URL fragment (`#/callback?token=x`) are now redacted
+- A rejected `refresh()` now returns only after the old token has been removed; `signOut()` during the storage write wins
+
 ## [3.5.0] - 2026-12-25
 
 Requires syzygy-foundation-ios 3.5.0. Contains breaking changes.
@@ -129,7 +142,8 @@ Requires syzygy-foundation-ios 3.5.0. Contains breaking changes.
 - CrashReporter protocol and console crash logging stub
 - WebSocketProvider protocol and URLSessionWebSocketTask WebSocket stub
 
-[Unreleased]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/3.5.0...HEAD
+[Unreleased]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/3.5.7...HEAD
+[3.5.7]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/3.5.0...3.5.7
 [3.5.0]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/3.0.0...3.5.0
 [3.0.0]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/1.2.0...3.0.0
 [1.2.0]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/1.1.0...1.2.0

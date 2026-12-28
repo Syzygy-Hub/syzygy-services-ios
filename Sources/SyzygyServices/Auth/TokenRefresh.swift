@@ -62,7 +62,9 @@ public struct TokenRefreshConfig: Sendable {
     }
 
     /// Parses a token response. A missing `refresh_token` keeps `previous`.
-    static func token(from data: Data, keeping previous: String) throws -> AuthToken {
+    static func token(
+        from data: Data, keeping previous: String, now: SyzygyTimestamp = .now()
+    ) throws -> AuthToken {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let access = json["access_token"] as? String, !access.isEmpty else {
             throw AuthProviderError.invalidRefreshResponse
@@ -81,7 +83,7 @@ public struct TokenRefreshConfig: Sendable {
         }
         if let seconds, seconds.isFinite, abs(seconds) < 1e12 {
             expiresAt = SyzygyTimestamp(
-                millisecondsSinceEpoch: SyzygyTimestamp.now().millisecondsSinceEpoch + Int64(seconds * 1000)
+                millisecondsSinceEpoch: now.millisecondsSinceEpoch + Int64(seconds * 1000)
             )
         }
         return AuthToken(accessToken: access, refreshToken: refresh ?? previous, expiresAt: expiresAt)

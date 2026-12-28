@@ -38,6 +38,7 @@ public final class NetworkedRemoteConfigProvider: RemoteConfigProvider, @uncheck
     private let lock = NSLock()
     private var store: [String: Any]
     private var _lastFetchDate: Date?
+    private let timeProvider: any TimeProvider
 
     /// Initialises the provider.
     /// - Parameters:
@@ -46,12 +47,27 @@ public final class NetworkedRemoteConfigProvider: RemoteConfigProvider, @uncheck
     ///   - defaults: Default values returned when a key is not present in the fetched config.
     ///   - cacheTtlSeconds: How long (in seconds) a successful fetch result is considered fresh
     ///     before the next `fetch()` call hits the network again. Defaults to 3600 (one hour).
-    public init(
+    public convenience init(
         client: any NetworkClientProtocol,
         endpoint: String,
         defaults: [String: Any] = [:],
         cacheTtlSeconds: TimeInterval = 3600
     ) {
+        self.init(
+            client: client, endpoint: endpoint, defaults: defaults,
+            cacheTtlSeconds: cacheTtlSeconds, timeProvider: SystemTimeProvider()
+        )
+    }
+
+    /// As above, reading the age of the cached values from `timeProvider`.
+    public init(
+        client: any NetworkClientProtocol,
+        endpoint: String,
+        defaults: [String: Any] = [:],
+        cacheTtlSeconds: TimeInterval = 3600,
+        timeProvider: any TimeProvider
+    ) {
+        self.timeProvider = timeProvider
         self.client = client
         self.endpoint = endpoint
         self.defaults = defaults
@@ -68,7 +84,7 @@ public final class NetworkedRemoteConfigProvider: RemoteConfigProvider, @uncheck
         // Return cached result if still within TTL
         let isFresh = lock.withLock { () -> Bool in
             guard let last = _lastFetchDate else { return false }
-            return Date().timeIntervalSince(last) < cacheTtlSeconds
+            return timeProvider.date().timeIntervalSince(last) < cacheTtlSeconds
         }
         guard !isFresh else { return }
 
@@ -82,7 +98,7 @@ public final class NetworkedRemoteConfigProvider: RemoteConfigProvider, @uncheck
             lock.withLock {
                 // Exactly the defaults plus this response; a JSON null leaves the default.
                 store = defaults.merging(json.filter { !($0.value is NSNull) }) { $1 }
-                _lastFetchDate = Date()
+                _lastFetchDate = timeProvider.date()
             }
         } catch {
             // Network failure — silently retain existing store (defaults)

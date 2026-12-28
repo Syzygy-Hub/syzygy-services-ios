@@ -21,6 +21,7 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
     private let maxRetries: Int
     private let clock: any BackoffClock
     private let logger: (any LoggerProtocol)?
+    private let timeProvider: any TimeProvider
     private let inFlight = ExchangeRegistry()
 
     /// Initialises the client with an injected URLSession.
@@ -39,6 +40,22 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
         clock: any BackoffClock = TaskBackoffClock(),
         logger: (any LoggerProtocol)? = nil
     ) {
+        self.init(
+            session: session, interceptors: interceptors, maxRetries: maxRetries,
+            clock: clock, logger: logger, timeProvider: SystemTimeProvider()
+        )
+    }
+
+    /// As `init(session:...)`, timing the durations in the logs with `timeProvider`.
+    public init(
+        session: URLSession = .shared,
+        interceptors: [any RequestInterceptor] = [],
+        maxRetries: Int = 3,
+        clock: any BackoffClock = TaskBackoffClock(),
+        logger: (any LoggerProtocol)? = nil,
+        timeProvider: any TimeProvider
+    ) {
+        self.timeProvider = timeProvider
         self.session = session
         self.ownsSession = false
         self.interceptors = interceptors
@@ -57,6 +74,22 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
         clock: any BackoffClock = TaskBackoffClock(),
         logger: (any LoggerProtocol)? = nil
     ) {
+        self.init(
+            configuration: configuration, interceptors: interceptors, maxRetries: maxRetries,
+            clock: clock, logger: logger, timeProvider: SystemTimeProvider()
+        )
+    }
+
+    /// As `init(configuration:...)`, timing the durations in the logs with `timeProvider`.
+    public init(
+        configuration: URLSessionConfiguration,
+        interceptors: [any RequestInterceptor] = [],
+        maxRetries: Int = 3,
+        clock: any BackoffClock = TaskBackoffClock(),
+        logger: (any LoggerProtocol)? = nil,
+        timeProvider: any TimeProvider
+    ) {
+        self.timeProvider = timeProvider
         self.session = URLSession(configuration: configuration)
         self.ownsSession = true
         self.interceptors = interceptors
@@ -163,7 +196,7 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
         let id = inFlight.add(exchange)
         defer { inFlight.remove(id) }
 
-        let start = Date()
+        let start = timeProvider.now()
         let (data, response) = try await exchange.run(
             urlRequest, on: session, timeout: request.timeoutSeconds, followRedirects: followRedirects
         )
@@ -176,7 +209,7 @@ public actor URLSessionNetworkClient: NetworkClientProtocol {
         logger?.debug(
             "← \(http.statusCode) \(Redaction.redactURL(request.url))",
             metadata: [
-                "durationMs": String(format: "%.0f", Date().timeIntervalSince(start) * 1000),
+                "durationMs": "\(timeProvider.now().millisecondsSinceEpoch - start.millisecondsSinceEpoch)",
                 "bodySize": "\(data.count)"
             ]
         )

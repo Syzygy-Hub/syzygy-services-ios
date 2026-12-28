@@ -1,4 +1,4 @@
-[![iOS](https://img.shields.io/badge/iOS-Swift-7F77DD?style=flat)](https://developer.apple.com/ios/) [![Swift](https://img.shields.io/badge/Swift-6.0-1D9E75?logo=swift&logoColor=white&style=flat)](https://swift.org) [![CI](https://img.shields.io/github/actions/workflow/status/Syzygy-Hub/syzygy-services-ios/ci.yml?label=ci&style=flat)](https://github.com/Syzygy-Hub/syzygy-services-ios/actions/workflows/ci.yml) [![Version](https://img.shields.io/badge/version-3.5.0-D85A30?style=flat)](https://github.com/Syzygy-Hub/syzygy-services-ios/releases) [![License](https://img.shields.io/badge/License-MIT-green?style=flat)](LICENSE)
+[![iOS](https://img.shields.io/badge/iOS-Swift-7F77DD?style=flat)](https://developer.apple.com/ios/) [![Swift](https://img.shields.io/badge/Swift-6.0-1D9E75?logo=swift&logoColor=white&style=flat)](https://swift.org) [![CI](https://img.shields.io/github/actions/workflow/status/Syzygy-Hub/syzygy-services-ios/ci.yml?label=ci&style=flat)](https://github.com/Syzygy-Hub/syzygy-services-ios/actions/workflows/ci.yml) [![Version](https://img.shields.io/badge/version-3.5.7-D85A30?style=flat)](https://github.com/Syzygy-Hub/syzygy-services-ios/releases) [![License](https://img.shields.io/badge/License-MIT-green?style=flat)](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Syzygy-Hub/.github/main/brand/assets/banners/syzygy-banner-dark-1200.png">
@@ -16,6 +16,7 @@ Concrete I/O service implementations for the Syzygy iOS ecosystem — networking
 | Module | Description |
 |---|---|
 | **Networking** | URLSession-backed HTTP client with retry, and an authenticated client with an allowed-host list |
+| **Connectivity** | Online/offline detector (`NWPathMonitor`) for Foundation's `ConnectivityProvider` |
 | **Persistence** | Keychain (secure) and UserDefaults (non-secure) storage providers |
 | **Auth** | Token storage in the Keychain, single-flight token refresh, biometrics |
 | **FileManagement** | FileProvider protocol + FileManager-backed file I/O |
@@ -33,7 +34,7 @@ Add the dependency in your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/Syzygy-Hub/syzygy-services-ios", from: "3.5.0")
+    .package(url: "https://github.com/Syzygy-Hub/syzygy-services-ios", from: "3.5.7")
 ]
 ```
 
@@ -91,6 +92,7 @@ func signedIn(accessToken: String, refreshToken: String) {
 `refresh()` sends `grant_type=refresh_token` (form-encoded, or JSON with `encoding: .json`). A 400 or
 401 signs the user out; any other failure keeps the token. Concurrent calls share one request.
 The request never follows a redirect; if you pass your own `NetworkClientProtocol`, it must not either.
+`refresh()` returns after the new token has been written to storage, or the rejected one removed.
 
 ## HTTP
 
@@ -191,6 +193,42 @@ func unlock() async -> Bool {
 
 Add `NSFaceIDUsageDescription` to the app's Info.plist. Without it, Face ID reports unavailable.
 Inject your own `BiometricAuthenticator` to replace the `LAContext` default.
+
+### Limits
+
+- It is a yes/no check inside the app.
+- It does not encrypt or bind the stored token.
+- A jailbroken or modified app can bypass it.
+- The server must verify anything sensitive.
+- Which biometrics count is decided by the platform (Face ID or Touch ID here) or by your own adapter.
+
+## Online or offline
+
+```swift
+import Combine
+
+let connectivity = NWPathConnectivityProvider()
+
+func watchNetwork() -> AnyCancellable {
+    connectivity.statePublisher.sink { state in
+        print(state) // unknown, then connected or disconnected, delivered on a background queue
+    }
+}
+```
+
+Call `connectivity.dispose()` when you no longer need it.
+
+## Redaction
+
+Secrets are hidden in logged URLs, URLs inside text, headers, analytics properties, crash metadata and
+breadcrumbs, by key name (ignoring case, `-` and `_`): passwords, tokens, API keys, signatures, card
+and similar fields. In URL query and fragment parameters, `key` and `sig` are hidden too.
+
+## Clocks
+
+`SyzygyAuthProvider`, `AuthenticatedNetworkClient`, `URLSessionNetworkClient`,
+`NetworkedRemoteConfigProvider`, `InMemoryRemoteConfigProvider` and `ConsoleCrashReporter` have an
+initialiser taking a Foundation `TimeProvider`, for tests and demos; without one they use the system clock.
 
 ## WebSocket
 

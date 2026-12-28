@@ -20,12 +20,34 @@ public final class AuthenticatedNetworkClient: NetworkClientProtocol, @unchecked
     private let allowedHosts: [String]
     private let lock = NSLock()
     private var disposed = false
+    private let timeProvider: (any TimeProvider)?
 
-    public init(
+    public convenience init(
         base: any NetworkClientProtocol,
         auth: any SyzygyFoundation.AuthProvider,
         allowedHosts: [String]
     ) {
+        self.init(base: base, auth: auth, allowedHosts: allowedHosts, expiryClock: nil)
+    }
+
+    /// As above, reading token expiry from `timeProvider`. Without it, a `SyzygyAuthProvider`'s own
+    /// clock is used, and the system clock for any other provider.
+    public convenience init(
+        base: any NetworkClientProtocol,
+        auth: any SyzygyFoundation.AuthProvider,
+        allowedHosts: [String],
+        timeProvider: any TimeProvider
+    ) {
+        self.init(base: base, auth: auth, allowedHosts: allowedHosts, expiryClock: timeProvider)
+    }
+
+    private init(
+        base: any NetworkClientProtocol,
+        auth: any SyzygyFoundation.AuthProvider,
+        allowedHosts: [String],
+        expiryClock: (any TimeProvider)?
+    ) {
+        self.timeProvider = expiryClock
         self.base = base
         self.auth = auth
         self.allowedHosts = allowedHosts.map { $0.lowercased() }
@@ -50,7 +72,7 @@ public final class AuthenticatedNetworkClient: NetworkClientProtocol, @unchecked
         // Refresh first when the token is expired, or join a refresh already running.
         var refreshFailed = false
         var token = auth.state.token
-        if auth.state == .refreshing || token?.isExpired == true {
+        if auth.state == .refreshing || token.map(isExpired) == true {
             do {
                 token = try await auth.refresh()
             } catch is CancellationError {
@@ -74,6 +96,14 @@ public final class AuthenticatedNetworkClient: NetworkClientProtocol, @unchecked
     }
 
     // MARK: - Private
+
+    private func isExpired(_ token: AuthToken) -> Bool {
+        if let timeProvider {
+            let now = timeProvider.now()
+            return token.expiresAt.map { $0 < now } ?? false
+        }
+        return (auth as? SyzygyAuthProvider)?.isExpired(token) ?? token.isExpired
+    }
 
     private func send(_ request: NetworkRequest, token: AuthToken) async throws -> NetworkResponse {
         var authorised = request
