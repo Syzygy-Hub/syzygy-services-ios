@@ -79,12 +79,29 @@ package enum Redaction {
         return result
     }
 
+    /// Redacts any logged string.
+    ///
+    /// Text that starts with a URL, after any white space, is first redacted as one URL, so a space or quote
+    /// inside a secret does not cut it short. URLs later in the text are then redacted too.
+    package static func redactText(_ text: String) -> String {
+        let scalars = text.unicodeScalars
+        let start = scalars.firstIndex { !$0.properties.isWhitespace } ?? scalars.endIndex
+        guard startsWithScheme(scalars[start...]) else { return redactURLs(in: text) }
+        return redactURLs(in: string(scalars[..<start]) + redactURL(string(scalars[start...])))
+    }
+
+    /// Whether the text starts with a scheme and `://`.
+    private static func startsWithScheme(_ text: Substring.UnicodeScalarView) -> Bool {
+        guard let first = text.first, isLetter(first) else { return false }
+        return text.drop(while: isSchemeScalar).starts(with: "://".unicodeScalars)
+    }
+
     /// Applies `redactURL` to every URL found inside free text.
     ///
     /// A URL is a scheme (a letter, then letters, digits, `+`, `.` or `-`), `://`, and everything up to
     /// white space or one of `"'<>` (an existing `<redacted>` belongs to the URL). It is found by one pass over the text, not by a regular
     /// expression, so that long input takes linear time.
-    package static func redactText(_ text: String) -> String {
+    private static func redactURLs(in text: String) -> String {
         let scalars = text.unicodeScalars
         let end = scalars.endIndex
         var result = String.UnicodeScalarView()

@@ -75,6 +75,35 @@ struct RedactionAndConfigTests {
         #expect(reporter.currentBreadcrumbs().first?.metadata == ["Cookie": "<redacted>"])
     }
 
+    @Test("A secret with a space is hidden everywhere when the text starts with a URL")
+    func leadingURLEverywhere() {
+        let url = "https://h.test/?token=a b-secret"
+        let safe = "https://h.test/?token=<redacted>"
+        let lines = Locked<[String]>([])
+
+        let analytics = ConsoleAnalyticsProvider()
+        analytics.logger = { line in lines.mutate { $0.append(line) } }
+        analytics.track(AnalyticsEvent(name: url, properties: ["u": .string(url), "n": ["l": [.string(url)]]]))
+        analytics.trackScreen(url)
+        analytics.identify(userId: "u", traits: ["site": .string(url)])
+
+        let reporter = ConsoleCrashReporter()
+        reporter.logger = { line in lines.mutate { $0.append(line) } }
+        reporter.setMetadata(key: "last_url", value: url)
+        reporter.leaveBreadcrumb(message: url, metadata: ["from": url])
+        reporter.recordError(TextError(description: url), metadata: ["at": url])
+        reporter.reportCrash(message: url, metadata: ["at": url])
+
+        #expect(lines.value.count == 7)
+        #expect(!lines.value.joined().contains("-secret"), "\(lines.value)")
+        #expect(lines.value.allSatisfy { $0.contains(safe) }, "\(lines.value)")
+        #expect(reporter.currentMetadata() == ["last_url": safe])
+        #expect(reporter.currentBreadcrumbs().first?.message == safe)
+        #expect(reporter.currentBreadcrumbs().first?.metadata == ["from": safe])
+    }
+
+    private struct TextError: Error, CustomStringConvertible { let description: String }
+
     @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("config-types: whole numbers only, no coercion, nested values are harmless")
     func configTypes() async {

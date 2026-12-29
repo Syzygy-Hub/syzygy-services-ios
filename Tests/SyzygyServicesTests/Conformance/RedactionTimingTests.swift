@@ -14,7 +14,10 @@ struct RedactionTimingTests {
         ("https:// and letters", "https://" + long("a")), ("letters and ://", long("a") + "://x"),
         ("many URLs", long("https://h.test/?token=t ")),
         ("fragment", "https://h/#" + long("?a=")), ("query ?;", "https://h/?" + long("?a;")),
-        ("query names", "https://h/?" + long(";a="))
+        ("query names", "https://h/?" + long(";a=")),
+        ("token and spaces", "https://h.test/?token=" + long(" ")),
+        ("repeated https://", long("https://")), ("repeated https:// and spaces", long("https:// ")),
+        ("white space", long(" ")), ("white space and a URL", long(" ") + "https://h.test/?token=a b")
     ]
 
     @Test("100,000 characters are redacted in under a second", arguments: inputs.map(\.name))
@@ -98,7 +101,7 @@ struct RedactionTimingTests {
     @Test("An existing placeholder is left as it is", arguments: [
         "https://<redacted>@h.test/p?key=<redacted>&page=2 done",
         "see https://h.test/#<redacted>",
-        "https://h.test/p?token=<redacted> and <redacted>"
+        "see https://h.test/p?token=<redacted> and <redacted>"
     ])
     func alreadyRedacted(text: String) {
         #expect(Redaction.redactText(text) == text)
@@ -112,6 +115,37 @@ struct RedactionTimingTests {
         ("héllo https://h/é?ssn=é, ok", "héllo https://h/é?ssn=<redacted> ok")
     ])
     func urlsInText(input: String, expected: String) {
+        #expect(Redaction.redactText(input) == expected)
+    }
+
+    /// Strings that start with a URL: the pairs every platform tests, from step 8 of the specification.
+    private static let leadingURLPairs: [(String, String)] = [
+        ("https://h.test/p?password=correct horse", "https://h.test/p?password=<redacted>"),
+        ("https://h.test/p?password=a b&page=2", "https://h.test/p?password=<redacted>&page=2"),
+        ("https://user:my pass@h.test/p", "https://<redacted>@h.test/p"),
+        ("https://a.test/x then https://u:p@b.test/y", "https://a.test/x then https://<redacted>@b.test/y"),
+        ("https://h.test/p?page=2 returned 500", "https://h.test/p?page=2 returned 500"),
+        ("  https://h.test/?token=a b", "  https://h.test/?token=<redacted>")
+    ]
+
+    @Test("Text that starts with a URL is redacted as one URL", arguments: leadingURLPairs)
+    func leadingURL(input: String, expected: String) {
+        #expect(Redaction.redactText(input) == expected)
+        #expect(Redaction.redactText(expected) == expected)
+        #expect(Redaction.redactMap(["X-Note": input]) == ["X-Note": expected])
+        #expect(Redaction.redactValues(["a": .list([.object(["b": .string(input)])])])
+            == ["a": .list([.object(["b": .string(expected)])])])
+    }
+
+    @Test("Only text that starts with a URL is treated as one", arguments: [
+        ("GET https://h.test/?token=a b", "GET https://h.test/?token=<redacted> b"),
+        ("1https://h.test/?token=a b", "1https://h.test/?token=<redacted> b"),
+        ("\"https://h.test/?token=a b", "\"https://h.test/?token=<redacted> b"),
+        ("\n\thttps://h.test/?token=a \"b", "\n\thttps://h.test/?token=<redacted>"),
+        ("a b://h.test/?token=a b", "a b://h.test/?token=<redacted> b"),
+        ("   ", "   "), ("", "")
+    ])
+    func notLeading(input: String, expected: String) {
         #expect(Redaction.redactText(input) == expected)
     }
 }
