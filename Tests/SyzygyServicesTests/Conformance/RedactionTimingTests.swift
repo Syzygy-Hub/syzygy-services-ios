@@ -68,7 +68,8 @@ struct RedactionTimingTests {
             "from https://a.test/?otp=<redacted> to wss://<redacted>@b.test/x"
         ),
         ("1https://h.test/?token=x", "1https://h.test/?token=<redacted>"),
-        ("no url: token=abc", "no url: token=abc")
+        ("no url: token=abc", "no url: token=abc"),
+        ("https://h.test/p?token=<redacted>", "https://h.test/p?token=<redacted>")
     ]
 
     @Test("Every platform gives these outputs", arguments: sharedPairs)
@@ -82,6 +83,25 @@ struct RedactionTimingTests {
     func combiningMarks() {
         #expect(Redaction.redactURL("https://h/?token=\u{301}x#\u{301}y")
             == "https://h/?token=<redacted>#<redacted>")
+    }
+
+    @Test("redactURL treats the whole string as one URL", arguments: [
+        ("https://h.test/p?password=correct horse", "https://h.test/p?password=<redacted>"),
+        ("https://h.test/p?password=a\"b'c", "https://h.test/p?password=<redacted>"),
+        ("https://h.test/p?token=<redacted>", "https://h.test/p?token=<redacted>"),
+        ("https://<redacted>@h.test/p#<redacted>", "https://<redacted>@h.test/p#<redacted>")
+    ])
+    func wholeURL(input: String, expected: String) {
+        #expect(Redaction.redactURL(input) == expected)
+    }
+
+    @Test("An existing placeholder is left as it is", arguments: [
+        "https://<redacted>@h.test/p?key=<redacted>&page=2 done",
+        "see https://h.test/#<redacted>",
+        "https://h.test/p?token=<redacted> and <redacted>"
+    ])
+    func alreadyRedacted(text: String) {
+        #expect(Redaction.redactText(text) == text)
     }
 
     @Test("URLs are found in text as before", arguments: [

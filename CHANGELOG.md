@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.5.7] - 2026-12-28
+## [3.5.7] - 2026-12-29
 
 ### Added
 - `NWPathConnectivityProvider`, an online/offline detector
@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A URL fragment is now hidden whole, and query names are also read after `;`
 - A URL inside text now ends only at white space, quotes, `<` or `>`, so `,`, `}` and `]` no longer cut a secret short
 - A rejected `refresh()` now returns only after the old token has been removed; `signOut()` during the storage write wins
+- A redirect to another origin drops every sensitive header, not only `Authorization` and `Proxy-Authorization`
+- An existing `<redacted>` is left as it is
+- `ConsoleAnalyticsProvider.lastTrackedProperties()` and `ConsoleCrashReporter`'s metadata and breadcrumbs are returned redacted
 
 ## [3.5.0] - 2026-12-25
 

@@ -68,7 +68,7 @@ public final class ConsoleCrashReporter: CrashReporter, @unchecked Sendable {
                 breadcrumbs.removeFirst()
             }
             breadcrumbs.append(Breadcrumb(
-                message: message, metadata: metadata ?? [:],
+                message: Redaction.redactText(message), metadata: Redaction.redactMap(metadata ?? [:]),
                 timestamp: Date(timeIntervalSince1970: Double(timeProvider.now().millisecondsSinceEpoch) / 1000)
             ))
         }
@@ -81,9 +81,9 @@ public final class ConsoleCrashReporter: CrashReporter, @unchecked Sendable {
         logger("[CrashReporter] clearBreadcrumbs")
     }
 
-    /// Returns a snapshot of the stored metadata (for testing).
+    /// Returns a snapshot of the stored metadata, redacted (for testing).
     public func currentMetadata() -> [String: String] {
-        lock.withLock { metadata }
+        lock.withLock { Redaction.redactMap(metadata) }
     }
 
     /// Returns the stored user context, if any (for testing).
@@ -91,7 +91,7 @@ public final class ConsoleCrashReporter: CrashReporter, @unchecked Sendable {
         lock.withLock { userContext }
     }
 
-    /// Returns the current breadcrumb buffer (for testing).
+    /// Returns the current breadcrumb buffer, redacted (for testing).
     public func currentBreadcrumbs() -> [Breadcrumb] {
         lock.withLock { breadcrumbs }
     }

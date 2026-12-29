@@ -57,6 +57,24 @@ struct RedactionAndConfigTests {
         #expect(!lines.value.joined().contains("-secret"), "\(lines.value)")
     }
 
+    @Test("The test doubles keep what they record redacted")
+    func doublesRecordRedacted() {
+        let analytics = ConsoleAnalyticsProvider()
+        analytics.logger = { _ in }
+        analytics.track(AnalyticsEvent(name: "e", properties: ["token": "s1", "u": "https://h.test/?pin=s2"]))
+        let tracked = analytics.lastTrackedProperties()
+        #expect(tracked?["token"] == "<redacted>")
+        #expect(tracked?["u"] == "https://h.test/?pin=<redacted>")
+
+        let reporter = ConsoleCrashReporter()
+        reporter.logger = { _ in }
+        reporter.setMetadata(key: "password", value: "s3")
+        reporter.leaveBreadcrumb(message: "GET https://h.test/?otp=s4", metadata: ["Cookie": "s5"])
+        #expect(reporter.currentMetadata() == ["password": "<redacted>"])
+        #expect(reporter.currentBreadcrumbs().first?.message == "GET https://h.test/?otp=<redacted>")
+        #expect(reporter.currentBreadcrumbs().first?.metadata == ["Cookie": "<redacted>"])
+    }
+
     @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("config-types: whole numbers only, no coercion, nested values are harmless")
     func configTypes() async {

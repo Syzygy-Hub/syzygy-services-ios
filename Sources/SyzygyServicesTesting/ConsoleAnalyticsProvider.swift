@@ -25,14 +25,17 @@ public final class ConsoleAnalyticsProvider: SyzygyFoundation.AnalyticsProvider,
         let enriched = lock.withLock { () -> [String: AnalyticsValue] in
             var properties = event.properties
             properties["session_id"] = .string(_sessionId)
-            _lastTrackedProperties = properties
+            // As the React Native double: the app's properties redacted, the session ID added after.
+            var recorded = Redaction.redactValues(event.properties)
+            recorded["session_id"] = .string(_sessionId)
+            _lastTrackedProperties = recorded
             return properties
         }
         let redacted = Redaction.redactValues(enriched)
         log("[Analytics] event=\(Redaction.redactText(event.name)) properties=\(redacted) ts=\(event.timestamp.millisecondsSinceEpoch)")
     }
 
-    /// The enriched properties of the most recently tracked event.
+    /// The properties of the most recently tracked event, redacted, with its `session_id`.
     public func lastTrackedProperties() -> [String: AnalyticsValue]? {
         lock.withLock { _lastTrackedProperties }
     }

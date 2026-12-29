@@ -73,7 +73,7 @@ final class HTTPExchange: @unchecked Sendable {
     }
 }
 
-/// Keeps `Authorization` on same-origin redirects and removes credentials from the others,
+/// Keeps `Authorization` on same-origin redirects and removes sensitive headers from the others,
 /// after letting the app's own session delegate (if it handles redirects) have its say.
 @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 final class RedirectGuard: NSObject, URLSessionTaskDelegate {
@@ -103,8 +103,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
                 // URLSession drops it on every redirect; keep it while the origin is unchanged.
                 proposed.setValue(authorization, forHTTPHeaderField: "Authorization")
             } else {
-                proposed.setValue(nil, forHTTPHeaderField: "Authorization")
-                proposed.setValue(nil, forHTTPHeaderField: "Proxy-Authorization")
+                Self.removeSensitiveHeaders(from: &proposed)
             }
             return proposed
         }
@@ -117,6 +116,14 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
             ) { completionHandler(sanitize($0)) }
         } else {
             completionHandler(sanitize(request))
+        }
+    }
+
+    /// Drops every header that redaction treats as sensitive.
+    static func removeSensitiveHeaders(from request: inout URLRequest) {
+        let names = (request.allHTTPHeaderFields ?? [:]).keys.filter(Redaction.isSensitive)
+        for name in names + ["Authorization", "Proxy-Authorization"] {
+            request.setValue(nil, forHTTPHeaderField: name)
         }
     }
 

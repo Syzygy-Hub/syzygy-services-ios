@@ -132,6 +132,7 @@ public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked
     public func refresh() async throws -> AuthToken {
         await restore()
         let task = try lock.withLock { () throws -> Task<AuthToken, any Error> in
+            // Not joined after a sign-in or sign-out: it was started for the old token.
             if let running = inFlight, running.generation == generation { return running.task }
             guard let refreshConfig, !refreshConfig.endpoint.isEmpty,
                   let current = token, let refreshToken = current.refreshToken, !refreshToken.isEmpty else {

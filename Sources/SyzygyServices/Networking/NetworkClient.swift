@@ -10,7 +10,8 @@ import SyzygyFoundation
 ///   on transport errors, timeouts and statuses 408, 429, 500, 502, 503 and 504.
 /// - `timeoutSeconds` limits each attempt as a whole, including reading the body.
 /// - Cancelling the calling task throws `CancellationError` and is never retried.
-/// - `Authorization` is removed from redirects that leave the original origin.
+/// - A redirect that leaves the original origin drops every sensitive header of the request:
+///   `Authorization`, `Cookie`, `X-Api-Key` and the other redacted names.
 /// - A token refresh by `SyzygyAuthProvider` never follows a redirect.
 @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 public actor URLSessionNetworkClient: NetworkClientProtocol {

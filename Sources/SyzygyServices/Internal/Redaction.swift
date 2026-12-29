@@ -82,7 +82,7 @@ package enum Redaction {
     /// Applies `redactURL` to every URL found inside free text.
     ///
     /// A URL is a scheme (a letter, then letters, digits, `+`, `.` or `-`), `://`, and everything up to
-    /// white space or one of `"'<>`. It is found by one pass over the text, not by a regular
+    /// white space or one of `"'<>` (an existing `<redacted>` belongs to the URL). It is found by one pass over the text, not by a regular
     /// expression, so that long input takes linear time.
     package static func redactText(_ text: String) -> String {
         let scalars = text.unicodeScalars
@@ -104,7 +104,15 @@ package enum Redaction {
                 back = previous
             }
             var stop = body
-            while stop < end, isURLScalar(scalars[stop]) { scalars.formIndex(after: &stop) }
+            while stop < end {
+                if isURLScalar(scalars[stop]) {
+                    scalars.formIndex(after: &stop)
+                } else if scalars[stop...].starts(with: placeholder.unicodeScalars) {
+                    stop = scalars.index(stop, offsetBy: placeholder.unicodeScalars.count)
+                } else {
+                    break
+                }
+            }
             guard let start, stop > body else {
                 scalars.formIndex(after: &index)
                 continue
