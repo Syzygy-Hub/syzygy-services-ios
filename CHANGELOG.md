@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rejected `refresh()` now returns only after the old token has been removed; `signOut()` during the storage write wins
 - A redirect to another origin drops every sensitive header, not only `Authorization` and `Proxy-Authorization`
 - A logged value that starts with a URL is redacted as one URL first, so a space or quote no longer cuts a secret short
+- `PlatformDeviceProvider` reads `model`, `systemName` and `identifierForVendor` on the main thread, as `UIDevice` requires
 - An existing `<redacted>` is left as it is
 - `ConsoleAnalyticsProvider.lastTrackedProperties()` and `ConsoleCrashReporter`'s metadata and breadcrumbs are returned redacted
 
