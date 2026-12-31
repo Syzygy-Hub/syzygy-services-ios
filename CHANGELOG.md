@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.7] - 2026-12-31
+
+### Added
+- `NWPathConnectivityProvider`, an online/offline detector
+- Initialisers taking a Foundation `TimeProvider` for token expiry, remote config age, log durations and breadcrumbs
+- More redacted keys, and `key` and `sig` in URL query parameters
+- What a biometric check does not protect, in the README and doc comments
+
+### Changed
+- Requires Foundation 3.5.7.
+
+### Fixed
+- Redacting long text no longer takes quadratic time
+- URLs in analytics event names are redacted
+- A URL fragment is now hidden whole, and query names are also read after `;`
+- A URL inside text now ends only at white space, quotes, `<` or `>`, so `,`, `}` and `]` no longer cut a secret short
+- A rejected `refresh()` now returns only after the old token has been removed; `signOut()` during the storage write wins
+- A redirect to another origin drops every sensitive header, not only `Authorization` and `Proxy-Authorization`
+- A logged value that starts with a URL is redacted as one URL first, so a space or quote no longer cuts a secret short
+- `PlatformDeviceProvider` reads `model`, `systemName` and `identifierForVendor` on the main thread, as `UIDevice` requires
+- An existing `<redacted>` is left as it is
+- `ConsoleAnalyticsProvider.lastTrackedProperties()` and `ConsoleCrashReporter`'s metadata and breadcrumbs are returned redacted
+
 ## [3.5.0] - 2026-12-25
 
 Requires syzygy-foundation-ios 3.5.0. Contains breaking changes.
@@ -129,7 +152,8 @@ Requires syzygy-foundation-ios 3.5.0. Contains breaking changes.
 - CrashReporter protocol and console crash logging stub
 - WebSocketProvider protocol and URLSessionWebSocketTask WebSocket stub
 
-[Unreleased]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/3.5.0...HEAD
+[Unreleased]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/3.5.7...HEAD
+[3.5.7]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/3.5.0...3.5.7
 [3.5.0]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/3.0.0...3.5.0
 [3.0.0]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/1.2.0...3.0.0
 [1.2.0]: https://github.com/Syzygy-Hub/syzygy-services-ios/compare/1.1.0...1.2.0

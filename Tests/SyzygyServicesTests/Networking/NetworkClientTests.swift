@@ -251,6 +251,20 @@ struct NetworkClientTests {
         #expect(allText.contains("visible-value"))
     }
 
+    @Test("A header value that starts with a URL is redacted as one URL in the log")
+    func urlHeaderRedacted() async throws {
+        let logger = MockLogger()
+        let client = makeLoggerClient(logger: logger)
+        let request = NetworkRequest(
+            url: "https://example.com/api", method: .get,
+            headers: ["Referer": "https://h.test/?token=a b-secret"]
+        )
+        _ = try await client.execute(request)
+        let allText = logger.entries.flatMap { [$0.message] + $0.metadata.values }.joined()
+        #expect(allText.contains("https://h.test/?token=<redacted>"))
+        #expect(!allText.contains("b-secret"))
+    }
+
     // MARK: - MED-10: Concurrency
 
     @Test("10 concurrent requests all complete without crash")

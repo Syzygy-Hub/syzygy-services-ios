@@ -13,12 +13,12 @@ struct RedactionAndConfigTests {
         #expect(keys.map(Redaction.isSensitive) == [true, true, true, true, false])
     }
 
-    @Test("URLs: userinfo, query and fragment secrets are redacted")
+    @Test("URLs: userinfo, query secrets and the fragment are redacted")
     func redactURLs() {
         #expect(Redaction.redactURL("https://bob:pw@h.test/p?page=1&Api_Key=k#access_token=t&x=1")
-            == "https://<redacted>@h.test/p?page=1&Api_Key=<redacted>#access_token=<redacted>&x=1")
+            == "https://<redacted>@h.test/p?page=1&Api_Key=<redacted>#<redacted>")
         #expect(Redaction.redactText("failed: https://h.test/?token=abc, retry")
-            == "failed: https://h.test/?token=<redacted>, retry")
+            == "failed: https://h.test/?token=<redacted> retry")
     }
 
     @Test("Analytics properties are redacted when nested")
@@ -29,6 +29,17 @@ struct RedactionAndConfigTests {
         #expect(redacted == [
             "user": ["email": "<redacted>", "plan": "pro"], "list": [["session_id": "<redacted>"]]
         ])
+    }
+
+    @Test("Event and screen names are redacted")
+    func redactNames() {
+        let lines = Locked<[String]>([])
+        let analytics = ConsoleAnalyticsProvider()
+        analytics.logger = { line in lines.mutate { $0.append(line) } }
+        analytics.track(AnalyticsEvent(name: "open https://h.test/?token=s1-secret"))
+        analytics.trackScreen("https://h.test/?otp=s2-secret")
+        #expect(lines.value.count == 2)
+        #expect(!lines.value.joined().contains("-secret"), "\(lines.value)")
     }
 
     @Test("Crash output redacts messages, metadata, breadcrumbs and error URLs")
@@ -45,6 +56,53 @@ struct RedactionAndConfigTests {
         reporter.reportCrash(message: "at https://h.test/#id_token=s6-secret", metadata: [:])
         #expect(!lines.value.joined().contains("-secret"), "\(lines.value)")
     }
+
+    @Test("The test doubles keep what they record redacted")
+    func doublesRecordRedacted() {
+        let analytics = ConsoleAnalyticsProvider()
+        analytics.logger = { _ in }
+        analytics.track(AnalyticsEvent(name: "e", properties: ["token": "s1", "u": "https://h.test/?pin=s2"]))
+        let tracked = analytics.lastTrackedProperties()
+        #expect(tracked?["token"] == "<redacted>")
+        #expect(tracked?["u"] == "https://h.test/?pin=<redacted>")
+
+        let reporter = ConsoleCrashReporter()
+        reporter.logger = { _ in }
+        reporter.setMetadata(key: "password", value: "s3")
+        reporter.leaveBreadcrumb(message: "GET https://h.test/?otp=s4", metadata: ["Cookie": "s5"])
+        #expect(reporter.currentMetadata() == ["password": "<redacted>"])
+        #expect(reporter.currentBreadcrumbs().first?.message == "GET https://h.test/?otp=<redacted>")
+        #expect(reporter.currentBreadcrumbs().first?.metadata == ["Cookie": "<redacted>"])
+    }
+
+    @Test("A secret with a space is hidden everywhere when the text starts with a URL")
+    func leadingURLEverywhere() {
+        let url = "https://h.test/?token=a b-secret"
+        let safe = "https://h.test/?token=<redacted>"
+        let lines = Locked<[String]>([])
+
+        let analytics = ConsoleAnalyticsProvider()
+        analytics.logger = { line in lines.mutate { $0.append(line) } }
+        analytics.track(AnalyticsEvent(name: url, properties: ["u": .string(url), "n": ["l": [.string(url)]]]))
+        analytics.trackScreen(url)
+        analytics.identify(userId: "u", traits: ["site": .string(url)])
+
+        let reporter = ConsoleCrashReporter()
+        reporter.logger = { line in lines.mutate { $0.append(line) } }
+        reporter.setMetadata(key: "last_url", value: url)
+        reporter.leaveBreadcrumb(message: url, metadata: ["from": url])
+        reporter.recordError(TextError(description: url), metadata: ["at": url])
+        reporter.reportCrash(message: url, metadata: ["at": url])
+
+        #expect(lines.value.count == 7)
+        #expect(!lines.value.joined().contains("-secret"), "\(lines.value)")
+        #expect(lines.value.allSatisfy { $0.contains(safe) }, "\(lines.value)")
+        #expect(reporter.currentMetadata() == ["last_url": safe])
+        #expect(reporter.currentBreadcrumbs().first?.message == safe)
+        #expect(reporter.currentBreadcrumbs().first?.metadata == ["from": safe])
+    }
+
+    private struct TextError: Error, CustomStringConvertible { let description: String }
 
     @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("config-types: whole numbers only, no coercion, nested values are harmless")

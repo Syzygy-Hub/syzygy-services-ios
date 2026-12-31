@@ -140,6 +140,34 @@ struct SocketNetworkTests {
     }
 
     @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
+    @Test("Every sensitive header is dropped on a redirect to another origin")
+    func redirectDropsSensitiveHeaders() async throws {
+        let other = try await LocalHTTPServer { _, _ in .respond(status: 200) }
+        defer { other.stop() }
+        let target = other.url
+        let server = try await LocalHTTPServer { request, _ in
+            switch request.path {
+            case "/away": return .respond(status: 307, headers: ["Location": target])
+            case "/here": return .respond(status: 307, headers: ["Location": "/done"])
+            default: return .respond(status: 200)
+            }
+        }
+        defer { server.stop() }
+        let secret = ["Cookie": "c", "X-Api-Key": "k", "X-Auth-Token": "t", "Session-Id": "s", "api_key": "a"]
+        let headers = secret.merging(["X-Trace": "keep"]) { _, new in new }
+        _ = try await client().execute(NetworkRequest(url: server.url + "/away", method: .get, headers: headers))
+        let sent = try #require(other.requests.first).headers
+        for name in secret.keys {
+            #expect(sent[name.lowercased()] == nil, "\(name)")
+        }
+        #expect(sent["x-trace"] == "keep")
+        _ = try await client().execute(NetworkRequest(url: server.url + "/here", method: .get, headers: headers))
+        for (name, value) in secret {
+            #expect(server.requests.last?.headers[name.lowercased()] == value, "\(name)")
+        }
+    }
+
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     @Test("The default refresh client sends the documented bytes")
     func refreshRequestOnTheWire() async throws {
         let server = try await LocalHTTPServer { _, _ in .respond(status: 200, body: #"{"access_token":"a2"}"#) }

@@ -22,7 +22,18 @@ public protocol DeviceProvider: Sendable {
 
 // MARK: - PlatformDeviceProvider
 
+#if canImport(UIKit)
+/// `UIDevice` belongs to the main actor. From another thread this waits for the main thread.
+private func onMain<Value: Sendable>(_ read: @MainActor () -> Value) -> Value {
+    if Thread.isMainThread { return MainActor.assumeIsolated(read) }
+    return DispatchQueue.main.sync { MainActor.assumeIsolated(read) }
+}
+#endif
+
 /// A `DeviceProvider` backed by platform APIs.
+///
+/// `model`, `systemName` and `identifierForVendor` are read on the main thread. Do not read them on
+/// another thread while the main thread waits for it.
 @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 public final class PlatformDeviceProvider: DeviceProvider, @unchecked Sendable {
 
@@ -86,7 +97,7 @@ public final class PlatformDeviceProvider: DeviceProvider, @unchecked Sendable {
     /// The device model name.
     public var model: String {
 #if canImport(UIKit)
-        return UIDevice.current.model
+        return onMain { UIDevice.current.model }
 #else
         return "Mac"
 #endif
@@ -95,7 +106,7 @@ public final class PlatformDeviceProvider: DeviceProvider, @unchecked Sendable {
     /// The operating system name.
     public var systemName: String {
 #if canImport(UIKit)
-        return UIDevice.current.systemName
+        return onMain { UIDevice.current.systemName }
 #else
         return "macOS"
 #endif
@@ -107,7 +118,7 @@ public final class PlatformDeviceProvider: DeviceProvider, @unchecked Sendable {
     /// The vendor identifier if available.
     public var identifierForVendor: String? {
 #if canImport(UIKit)
-        return UIDevice.current.identifierForVendor?.uuidString
+        return onMain { UIDevice.current.identifierForVendor?.uuidString }
 #else
         return nil
 #endif

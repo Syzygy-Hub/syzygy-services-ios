@@ -1,4 +1,5 @@
 import Foundation
+import SyzygyFoundation
 import SyzygyServices
 
 // MARK: - InMemoryRemoteConfigProvider
@@ -11,13 +12,22 @@ public final class InMemoryRemoteConfigProvider: RemoteConfigProvider, @unchecke
     private var store: [String: Any]
     private var _lastFetchDate: Date?
 
+    private let timeProvider: any TimeProvider
+
     /// Initialises the provider with an optional initial store.
-    public init(initialValues: [String: Any] = [:]) {
+    public convenience init(initialValues: [String: Any] = [:]) {
+        self.init(initialValues: initialValues, timeProvider: SystemTimeProvider())
+    }
+
+    /// As above, taking `lastFetchDate` from `timeProvider`.
+    public init(initialValues: [String: Any] = [:], timeProvider: any TimeProvider) {
         self.store = initialValues
+        self.timeProvider = timeProvider
     }
 
     public func fetch() async {
-        lock.withLock { _lastFetchDate = Date() }
+        let now = Double(timeProvider.now().millisecondsSinceEpoch) / 1000
+        lock.withLock { _lastFetchDate = Date(timeIntervalSince1970: now) }
     }
 
     public func string(forKey key: String) -> String? {

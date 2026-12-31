@@ -54,6 +54,22 @@ struct DeviceProviderTests {
         #expect(!provider.systemName.isEmpty)
     }
 
+    @Test("model, systemName and identifierForVendor are the same on and off the main thread")
+    func deviceNamesOnAnyThread() async {
+        let provider = PlatformDeviceProvider(
+            storage: KeychainStorageProvider(service: "com.test.device.\(UUID().uuidString)")
+        )
+        @Sendable func read() -> [String?] {
+            [provider.model, provider.systemName, provider.identifierForVendor]
+        }
+        let onMain = await MainActor.run { read() }
+        let offMain = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: read()) }
+        }
+        #expect(onMain == offMain)
+        #expect(onMain[0]?.isEmpty == false)
+    }
+
     // MARK: - Item 1: Persistent UUID
 
     @Test("deviceId is consistent across multiple calls on the same provider")

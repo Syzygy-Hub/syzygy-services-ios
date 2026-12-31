@@ -19,8 +19,17 @@ public final class ConsoleCrashReporter: CrashReporter, @unchecked Sendable {
     /// Output sink — defaults to `print`. Override in tests to capture log lines.
     var logger: (String) -> Void = { print($0) }
 
+    private let timeProvider: any TimeProvider
+
     /// Initialises the reporter.
-    public init() {}
+    public convenience init() {
+        self.init(timeProvider: SystemTimeProvider())
+    }
+
+    /// Initialises the reporter, stamping breadcrumbs with `timeProvider`.
+    public init(timeProvider: any TimeProvider) {
+        self.timeProvider = timeProvider
+    }
 
     public func recordError(_ error: any Error, metadata extra: [String: String]) {
         let ctx = lock.withLock { mergedContext(with: extra) }
@@ -58,7 +67,10 @@ public final class ConsoleCrashReporter: CrashReporter, @unchecked Sendable {
             if breadcrumbs.count >= ConsoleCrashReporter.maxBreadcrumbs {
                 breadcrumbs.removeFirst()
             }
-            breadcrumbs.append(Breadcrumb(message: message, metadata: metadata ?? [:]))
+            breadcrumbs.append(Breadcrumb(
+                message: Redaction.redactText(message), metadata: Redaction.redactMap(metadata ?? [:]),
+                timestamp: Date(timeIntervalSince1970: Double(timeProvider.now().millisecondsSinceEpoch) / 1000)
+            ))
         }
         let safeMetadata = Redaction.redactMap(metadata ?? [:])
         logger("[CrashReporter] breadcrumb=\(Redaction.redactText(message)) metadata=\(safeMetadata)")
@@ -69,9 +81,9 @@ public final class ConsoleCrashReporter: CrashReporter, @unchecked Sendable {
         logger("[CrashReporter] clearBreadcrumbs")
     }
 
-    /// Returns a snapshot of the stored metadata (for testing).
+    /// Returns a snapshot of the stored metadata, redacted (for testing).
     public func currentMetadata() -> [String: String] {
-        lock.withLock { metadata }
+        lock.withLock { Redaction.redactMap(metadata) }
     }
 
     /// Returns the stored user context, if any (for testing).
@@ -79,7 +91,7 @@ public final class ConsoleCrashReporter: CrashReporter, @unchecked Sendable {
         lock.withLock { userContext }
     }
 
-    /// Returns the current breadcrumb buffer (for testing).
+    /// Returns the current breadcrumb buffer, redacted (for testing).
     public func currentBreadcrumbs() -> [Breadcrumb] {
         lock.withLock { breadcrumbs }
     }

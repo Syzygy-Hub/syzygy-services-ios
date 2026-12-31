@@ -10,6 +10,7 @@ import SyzygyFoundation
 ///   launch. `authenticate` and `signOut` called earlier win over the stored value.
 /// - State changes at once; storage writes happen in call order (`await waitForPendingWrites()`).
 /// - Concurrent `refresh()` calls share one request.
+/// - `refresh()` returns after the new token has been written, or the rejected one removed.
 @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
 public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked Sendable {
 
@@ -24,6 +25,7 @@ public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked
     private let biometrics: any BiometricAuthenticator
     private let logger: (any LoggerProtocol)?
     private let writer: SerialWriter
+    private let timeProvider: any TimeProvider
 
     // Recursive, so a state subscriber may call back into the provider.
     private let lock = NSRecursiveLock()
@@ -51,13 +53,30 @@ public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked
     ///     refuses redirects for it; a custom client must not follow them either.
     ///   - biometricAuthenticator: Used by the biometric methods.
     ///   - logger: Optional logger for storage failures.
-    public init(
+    public convenience init(
         storage: any SyzygyFoundation.StorageProvider = KeychainStorageProvider(),
         refreshConfig: TokenRefreshConfig? = nil,
         networkClient: any NetworkClientProtocol = URLSessionNetworkClient(),
         biometricAuthenticator: any BiometricAuthenticator = LocalBiometricAuthenticator(),
         logger: (any LoggerProtocol)? = nil
     ) {
+        self.init(
+            storage: storage, refreshConfig: refreshConfig, networkClient: networkClient,
+            biometricAuthenticator: biometricAuthenticator, logger: logger,
+            timeProvider: SystemTimeProvider()
+        )
+    }
+
+    /// As above, reading token expiry from `timeProvider` instead of the system clock.
+    public init(
+        storage: any SyzygyFoundation.StorageProvider = KeychainStorageProvider(),
+        refreshConfig: TokenRefreshConfig? = nil,
+        networkClient: any NetworkClientProtocol = URLSessionNetworkClient(),
+        biometricAuthenticator: any BiometricAuthenticator = LocalBiometricAuthenticator(),
+        logger: (any LoggerProtocol)? = nil,
+        timeProvider: any TimeProvider
+    ) {
+        self.timeProvider = timeProvider
         self.storage = storage
         self.refreshConfig = refreshConfig
         self.networkClient = networkClient
@@ -113,6 +132,7 @@ public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked
     public func refresh() async throws -> AuthToken {
         await restore()
         let task = try lock.withLock { () throws -> Task<AuthToken, any Error> in
+            // Not joined after a sign-in or sign-out: it was started for the old token.
             if let running = inFlight, running.generation == generation { return running.task }
             guard let refreshConfig, !refreshConfig.endpoint.isEmpty,
                   let current = token, let refreshToken = current.refreshToken, !refreshToken.isEmpty else {
@@ -149,6 +169,9 @@ public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked
     }
 
     /// Shows the biometric prompt. Returns `false` on failure, cancellation or unavailability.
+    ///
+    /// This is only a yes/no check inside the app: it does not encrypt or bind the stored token, and
+    /// a jailbroken or modified app can bypass it. The server must verify anything sensitive.
     public func authenticateWithBiometric(reason: String) async -> Bool {
         guard biometrics.isAvailable() else { return false }
         return await biometrics.authenticate(reason: reason)
@@ -197,12 +220,18 @@ public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked
         lock.withLock {
             guard generation == 0, let restored else { return }
             token = restored
-            subject.send(Self.settledState(restored))
+            subject.send(settledState(restored))
         }
     }
 
-    private static func settledState(_ token: AuthToken) -> AuthState {
-        token.isExpired ? .expired(token: token) : .authenticated(token: token)
+    /// `AuthToken.isExpired`, read from this provider's clock.
+    func isExpired(_ token: AuthToken) -> Bool {
+        let now = timeProvider.now()
+        return token.expiresAt.map { $0 < now } ?? false
+    }
+
+    private func settledState(_ token: AuthToken) -> AuthState {
+        isExpired(token) ? .expired(token: token) : .authenticated(token: token)
     }
 
     private func performRefresh(
@@ -214,23 +243,21 @@ public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked
         do {
             let response = try await sendRefresh(config.request(refreshToken: refreshToken))
             guard response.isSuccess else { throw NetworkServiceError.status(response) }
-            outcome = .success(try TokenRefreshConfig.token(from: response.data, keeping: refreshToken))
+            outcome = .success(try TokenRefreshConfig.token(
+                from: response.data, keeping: refreshToken, now: timeProvider.now()
+            ))
         } catch {
             outcome = .failure(error)
         }
 
-        let result = try lock.withLock { () throws -> AuthToken in
-            guard generation == started else {
-                // Signed out or re-authenticated while the request was running.
-                guard let newer = token else { throw AuthProviderError.cancelled }
-                return newer
-            }
+        lock.withLock {
+            // Signed out or re-authenticated while the request was running: the outcome is stale.
+            guard generation == started else { return }
             switch outcome {
             case .success(let fresh):
                 token = fresh
                 persist(fresh)
                 subject.send(.authenticated(token: fresh))
-                return fresh
             case .failure(let error):
                 let status = (error as? NetworkServiceError)?.statusCode
                 if status == 400 || status == 401 {
@@ -238,13 +265,21 @@ public final class SyzygyAuthProvider: SyzygyFoundation.AuthProvider, @unchecked
                     deleteStoredToken()
                     subject.send(.unauthenticated)
                 } else if let token {
-                    subject.send(Self.settledState(token))
+                    subject.send(settledState(token))
                 }
-                throw error
             }
         }
+        // The new token is stored, or the rejected one removed, before the caller hears back.
         await writer.wait()
-        return result
+
+        return try lock.withLock {
+            // `signOut()` or `authenticate(token:)` during the request or the write wins.
+            guard generation == started else {
+                guard let newer = token else { throw AuthProviderError.cancelled }
+                return newer
+            }
+            return try outcome.get()
+        }
     }
 
     /// The body holds the refresh token, so redirects are refused. Custom clients must do the same
